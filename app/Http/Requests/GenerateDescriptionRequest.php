@@ -21,6 +21,11 @@ class GenerateDescriptionRequest extends FormRequest
             'kategori' => ['nullable', 'string', 'max:100'],
             'harga' => ['nullable', 'integer', 'min:0'],
             'satuan' => ['nullable', 'string', 'max:30'],
+
+            // Informasi tambahan produk untuk Gemini AI
+            'merek' => ['nullable', 'string', 'max:100'],
+            'tipe' => ['nullable', 'string', 'max:100'],
+
             'product_id' => ['nullable', 'integer', 'exists:products,id'],
             'apply_to_product' => ['sometimes', 'boolean'],
         ];
