@@ -172,6 +172,99 @@ class InventoryApiTest extends TestCase
             ->assertJsonCount(1, 'data');
     }
 
+
+    public function test_excel_import_upserts_products_and_records_stock_adjustments(): void
+    {
+        $category = Category::query()->create([
+            'code' => 'BL',
+            'name' => 'Bola Lampu',
+        ]);
+
+        $register = $this->postJson('/api/v1/auth/register', [
+            'name' => 'Owner Excel',
+            'username' => 'ownerexcel',
+            'email' => 'ownerexcel@istanajaya.test',
+            'password' => 'password123',
+            'password_confirmation' => 'password123',
+            'role' => 'owner',
+        ])->assertCreated();
+
+        $token = $register->json('data.token');
+
+        $this->withToken($token)
+            ->postJson('/api/v1/products/import', [
+                'rows' => [[
+                    'kode_barang' => '00009001',
+                    'nama_barang' => 'LAMPU LED UJI 9W',
+                    'kategori' => 'Bola Lampu',
+                    'harga' => 15000,
+                    'qty' => 10,
+                    'qty_asli' => 10,
+                    'dept' => 'LP',
+                    'barcode' => '8990000009001',
+                    'satuan' => 'pcs',
+                    'min_stock' => 5,
+                    'needs_stock_check' => false,
+                    'is_active' => true,
+                ]],
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.created', 1)
+            ->assertJsonPath('data.updated', 0);
+
+        $product = Product::query()->where('kode_barang', '00009001')->firstOrFail();
+        $this->assertSame(15000, $product->harga);
+        $this->assertSame(10, $product->qty);
+
+        $this->withToken($token)
+            ->postJson('/api/v1/products/import', [
+                'rows' => [[
+                    'kode_barang' => '00009001',
+                    'nama_barang' => 'LAMPU LED UJI 9W',
+                    'kategori' => 'Bola Lampu',
+                    'harga' => 18000,
+                    'qty' => 7,
+                    'qty_asli' => 7,
+                    'dept' => 'LP',
+                    'barcode' => '8990000009001',
+                    'satuan' => 'pcs',
+                    'min_stock' => 5,
+                    'needs_stock_check' => false,
+                    'is_active' => true,
+                ]],
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.created', 0)
+            ->assertJsonPath('data.updated', 1);
+
+        $product->refresh();
+        $this->assertSame(18000, $product->harga);
+        $this->assertSame(7, $product->qty);
+        $this->assertSame('OPNAME', $product->stockLogs()->latest()->value('change_type'));
+
+        $this->withToken($token)
+            ->postJson('/api/v1/products/import', [
+                'rows' => [[
+                    'kode_barang' => '00009001',
+                    'nama_barang' => 'LAMPU LED UJI 9W',
+                    'kategori' => 'Bola Lampu',
+                    'harga' => 18000,
+                    'qty' => 7,
+                    'qty_asli' => 7,
+                    'dept' => 'LP',
+                    'barcode' => '8990000009001',
+                    'satuan' => 'pcs',
+                    'min_stock' => 5,
+                    'needs_stock_check' => false,
+                    'is_active' => true,
+                ]],
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.created', 0)
+            ->assertJsonPath('data.updated', 0)
+            ->assertJsonPath('data.unchanged', 1);
+    }
+
     public function test_dashboard_summary_aggregates_inventory_metrics(): void
     {
         $cat = Category::query()->create(['code' => 'PP', 'name' => 'Pipa']);

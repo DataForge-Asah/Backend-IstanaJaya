@@ -32,6 +32,9 @@ Route::prefix('v1')->group(function (): void {
     // Master Kategori
     Route::apiResource('categories', CategoryController::class);
 
+    // Import Excel hanya dapat dijalankan setelah login owner.
+    Route::middleware('auth:sanctum')->post('/products/import', [ProductController::class, 'import']);
+
     // Katalog & Pencarian Produk
     Route::get('/products/lookup', [ProductController::class, 'lookup']);
     Route::apiResource('products', ProductController::class);
