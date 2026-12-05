@@ -1,35 +1,21 @@
-# Backend-IstanaJaya — Dokumentasi & Spesifikasi Database
+# Backend-IstanaJaya — Dokumentasi API, Database, & Panduan Setup
 
 Backend REST API untuk proyek Capstone **Asah 2026 (Tim A26-CS182 — DataForge)**:  
 **Digitalisasi Pencatatan dan Pemantauan Stok Barang pada Toko Istana Jaya Elektronik**.
 
-Dokumen ini menjadi acuan utama (*single source of truth*) untuk struktur database, relasi antar tabel, aturan bisnis stok, pemetaan dataset dari tim Data Science, serta panduan migrasi awal di **Laravel 13 + MySQL**.
+Dokumen ini menjadi acuan utama (*single source of truth*) untuk struktur database, relasi antar tabel, aturan bisnis stok, proses seeding (`UserSeeder`, `CategorySeeder`, `ProductSeeder`), panduan setup database **MariaDB/MySQL** maupun **SQLite**, cara menjalankan server bersama Frontend & AI Service, serta spesifikasi lengkap 24 endpoint REST API di **Laravel 13**.
 
 ---
 
-## 1. Tech Stack & Lingkungan Database
+## 1. Tech Stack & Prasyarat
 
-- **Framework:** Laravel 13 (API-Only / Decoupled, konvensi endpoint `/api/v1/...`)
-- **Database:** MariaDB / MySQL (`utf8mb4` / `utf8mb4_unicode_ci`)
-- **Integrasi Eksternal:** FastAPI AI Service (Klasifikasi Kategori ML & Deskripsi Generative AI)
-- **Sumber Dataset Awal:** `inventaris_clean` dari tim Data Science (`dataset_stok_istana_jaya_final.xlsx` — 158 produk unik, 7 kategori)
-
-### Konfigurasi `.env` (MariaDB Lokal macOS)
-```env
-APP_NAME="Istana Jaya Inventory API"
-
-DB_CONNECTION=mariadb
-DB_HOST=127.0.0.1
-DB_PORT=3306
-DB_DATABASE=istana_jaya_db
-DB_USERNAME=root
-DB_PASSWORD=
-
-AI_SERVICE_URL=[http://127.0.0.1:8001](http://127.0.0.1:8001)
-AI_SERVICE_TIMEOUT=15
-```
-
-> **Catatan:** Gunakan `127.0.0.1` (bukan `localhost`) untuk menghindari error socket di macOS. Jika menggunakan Oracle MySQL 8+, ganti `DB_CONNECTION=mysql`.
+- **PHP:** `^8.3` (disarankan PHP 8.3 / 8.4 dengan ekstensi `pdo_mysql`, `pdo_sqlite`, `mbstring`, `openssl`, `tokenizer`, `xml`)
+- **Framework:** Laravel 13 + Laravel Sanctum `^4.0` (API-Only / Decoupled, prefix `/api/v1/...`)
+- **Database:** MariaDB / MySQL (`utf8mb4` / `utf8mb4_unicode_ci`) — *disarankan untuk integrasi & production*, atau SQLite untuk pengujian cepat lokal
+- **Integrasi Eksternal:**
+  - Frontend React + Vite (`Istana_Jaya_Inventory_Frontend_React`, port `5173`)
+  - Unified AI Service FastAPI (`IstanaJaya_AI_Integration`, port `8001` — Klasifikasi ML 7 Kategori & Deskripsi Generative AI Gemini)
+- **Sumber Dataset Awal:** `database/data/inventaris_clean.csv` dari tim Data Science (**158 produk unik, 7 kategori**)
 
 ---
 
@@ -40,19 +26,19 @@ Sesuai kesepakatan wawancara dengan PIC UMKM (Bapak M. Nauval Rianda), skema dat
 - Data transaksi penjualan / kasir, retur, garansi, atau laporan keuangan.
 - Data pribadi pelanggan maupun data pemasok (*supplier*).
 
-Database hanya berfokus pada **katalog inventaris, pencarian stok instan, pembaruan stok, riwayat pergerakan stok (`IN`/`OUT`/`OPNAME`), dan log layanan AI**.
+Database hanya berfokus pada **katalog inventaris, pencarian stok instan, pembaruan stok, sinkronisasi Excel, riwayat pergerakan stok (`IN`/`OUT`/`OPNAME`), autentikasi akun toko, dan log layanan AI**.
 
 ---
 
 ## 3. Klasifikasi Tabel & ERD
 
-Database terdiri dari **5 tabel utama** (3 Tabel Master dan 2 Tabel Transaksi/Log):
+Database terdiri dari **5 tabel utama** (3 Tabel Master dan 2 Tabel Transaksi/Log) ditambah tabel sistem Laravel (`migrations`, `personal_access_tokens`, `sessions`, `cache`, `jobs`):
 
 | Jenis Tabel | Nama Tabel | Status | Peran Utama |
 | :--- | :--- | :--- | :--- |
 | **Master** | `categories` | Wajib (MVP) | Master 7 kode & nama kategori barang hasil finalisasi tim DS. |
-| **Master** | `products` | Wajib (MVP) | Data induk katalog stok barang (mapping dari `inventaris_clean`). |
-| **Master** | `users` | Opsional | Akun `owner` & `staff` (memperluas tabel `users` bawaan Laravel). |
+| **Master** | `products` | Wajib (MVP) | Data induk katalog stok barang (mapping dari `inventaris_clean.csv`). |
+| **Master** | `users` | Wajib (Login Owner) | Akun `owner` & `staff` (memperluas tabel `users` bawaan Laravel + token Sanctum). |
 | **Transaksi / Log** | `stock_logs` | Wajib (MVP) | Audit trail setiap perubahan stok (`IN`, `OUT`, `OPNAME`). |
 | **Transaksi / Log** | `ai_logs` | Pendukung (AI) | Riwayat request/response klasifikasi ML & deskripsi Generative AI. |
 
@@ -135,10 +121,10 @@ erDiagram
 
 ## 4. Spesifikasi Detail Migrasi (Laravel Blueprint — MariaDB/MySQL)
 
-> **Penting untuk Migrasi:**
-> 1. Laravel 13 sudah memiliki migrasi bawaan `0001_01_01_000000_create_users_table.php`. **Jangan membuat ulang tabel `users`**; tambahkan kolom `username`, `role`, dan `is_active` melalui migrasi `ALTER TABLE` terpisah.
+> **Catatan Migrasi:**
+> 1. Laravel 13 sudah memiliki migrasi bawaan `0001_01_01_000000_create_users_table.php`. Kolom `username`, `role`, dan `is_active` ditambahkan lewat migrasi `ALTER TABLE` (`2026_11_25_090002_add_role_fields_to_users_table.php`).
 > 2. Semua Primary Key menggunakan `$table->id()` (`BIGINT UNSIGNED AUTO_INCREMENT`), sehingga Foreign Key wajib menggunakan `$table->foreignId(...)`.
-> 3. Urutan pembuatan migrasi wajib: `categories` → `products` → `stock_logs` → `ai_logs` (agar Foreign Key tidak gagal saat `php artisan migrate`).
+> 3. Urutan migrasi sudah tersusun aman: `categories` → `users` (alter) → `products` → `stock_logs` → `ai_logs`.
 
 ### 4.1. Tabel `categories`
 | Kolom | Laravel Blueprint | Constraint & Keterangan |
@@ -148,28 +134,27 @@ erDiagram
 | `name` | `$table->string('name', 100)->unique()` | Nama tampilan UI |
 | `timestamps` | `$table->timestamps()` | `created_at`, `updated_at` |
 
-### 4.2. Alter Tabel `users` (Opsional / Pengembangan Lanjutan)
-Tambahkan kolom ke tabel `users` bawaan Laravel lewat migrasi `add_role_fields_to_users_table`:
+### 4.2. Alter Tabel `users`
 | Kolom | Laravel Blueprint | Constraint & Keterangan |
 | :--- | :--- | :--- |
-| `username` | `$table->string('username', 50)->nullable()->unique()->after('name')` | Username login staf/pemilik |
-| `role` | `$table->enum('role', ['owner', 'staff'])->default('staff')->after('password')` | Hak akses |
+| `username` | `$table->string('username', 50)->nullable()->unique()->after('name')` | Username login pemilik/staf |
+| `role` | `$table->enum('role', ['owner', 'staff'])->default('staff')->after('password')` | Hak akses (`owner` untuk akses penuh dashboard & impor Excel) |
 | `is_active` | `$table->boolean('is_active')->default(true)->after('role')` | Status aktif akun |
 
 ### 4.3. Tabel `products`
 | Kolom | Laravel Blueprint | Constraint & Keterangan |
 | :--- | :--- | :--- |
 | `id` | `$table->id()` | Primary Key |
-| `kode_barang` | `$table->char('kode_barang', 8)->unique()` | Teks 8 digit dari `inventaris_clean.kode` (cth: `'00001415'`) |
+| `kode_barang` | `$table->char('kode_barang', 8)->unique()` | Teks 8 digit dari `inventaris_clean.csv` (cth: `'00001415'`) |
 | `nama_barang` | `$table->string('nama_barang', 150)->index()` | Nama barang (di-index untuk pencarian cepat) |
 | `category_id` | `$table->foreignId('category_id')->constrained('categories')->cascadeOnUpdate()->restrictOnDelete()` | Relasi wajib ke `categories.id` |
 | `dept` | `$table->string('dept', 10)->nullable()->index()` | Kode departemen kasir (`BB`, `BR`, `LP`, `AL`, `PKJ`); 2 baris `NULL` |
-| `barcode` | `$table->string('barcode', 30)->nullable()->unique()` | Barcode kasir/EAN-13; MariaDB mengizinkan banyak `NULL` pada kolom `UNIQUE` |
+| `barcode` | `$table->string('barcode', 30)->nullable()->unique()` | Barcode kasir/EAN-13; banyak `NULL` diizinkan pada kolom `UNIQUE` |
 | `harga` | `$table->unsignedInteger('harga')->default(0)` | Harga jual (Rp) bilangan bulat tanpa titik ribuan |
-| `qty` | `$table->unsignedInteger('qty')->default(0)->index()` | Stok aktif di aplikasi (tidak boleh negatif); awal diisi dari `qty_bersih` |
+| `qty` | `$table->unsignedInteger('qty')->default(0)->index()` | Stok aktif di aplikasi (`>= 0`); awal diisi dari `qty_bersih` |
 | `qty_asli` | `$table->integer('qty_asli')->nullable()` | Signed integer; arsip stok asli kasir (boleh negatif atau `NULL`) |
-| `needs_stock_check` | `$table->boolean('needs_stock_check')->default(false)->index()` | `true` jika `qty_asli < 0` untuk menampilkan badge **"Perlu Dicek"** di UI |
-| `satuan` | `$table->string('satuan', 30)->default('pcs')` | Satuan barang (`pcs`, `kaleng`, `batang`, `buah`, `meter`) |
+| `needs_stock_check` | `$table->boolean('needs_stock_check')->default(false)->index()` | `true` jika `qty_asli < 0` untuk badge **"Perlu Dicek"** di UI |
+| `satuan` | `$table->string('satuan', 30)->default('pcs')` | Satuan barang (`pcs`, `kaleng`, `batang`, `buah`, `meter`, dll.) |
 | `min_stock` | `$table->unsignedInteger('min_stock')->default(5)` | Ambang batas peringatan stok menipis (`qty <= min_stock`) |
 | `lokasi_rak` | `$table->string('lokasi_rak', 50)->nullable()` | Lokasi fisik rak/gudang di toko |
 | `deskripsi` | `$table->text('deskripsi')->nullable()` | Keterangan manual atau hasil Generative AI |
@@ -181,24 +166,24 @@ Tambahkan kolom ke tabel `users` bawaan Laravel lewat migrasi `add_role_fields_t
 | :--- | :--- | :--- |
 | `id` | `$table->id()` | Primary Key |
 | `product_id` | `$table->foreignId('product_id')->constrained('products')->cascadeOnDelete()` | Relasi ke `products.id` |
-| `user_id` | `$table->foreignId('user_id')->nullable()->constrained('users')->nullOnDelete()` | Nullable agar MVP berjalan tanpa fitur login |
+| `user_id` | `$table->foreignId('user_id')->nullable()->constrained('users')->nullOnDelete()` | Otomatis terisi jika request memakai Bearer Token Sanctum |
 | `change_type` | `$table->enum('change_type', ['IN', 'OUT', 'OPNAME'])` | Jenis transaksi stok |
 | `qty_before` | `$table->integer('qty_before')` | Jumlah stok sebelum perubahan |
-| `qty_change` | `$table->integer('qty_change')` | Selisih perubahan (bisa positif/negatif) |
-| `qty_after` | `$table->unsignedInteger('qty_after')` | Jumlah stok setelah perubahan (wajib `>= 0`) |
-| `note` | `$table->text('note')->nullable()` | Catatan barang masuk/keluar/opname fisik |
+| `qty_change` | `$table->integer('qty_change')` | Selisih perubahan (positif/negatif) |
+| `qty_after` | `$table->unsignedInteger('qty_after')` | Jumlah stok setelah perubahan (`>= 0`) |
+| `note` | `$table->text('note')->nullable()` | Catatan barang masuk/keluar/opname/sinkronisasi Excel |
 | `timestamps` | `$table->timestamps()` | Composite index pada `['product_id', 'created_at']` |
 
 ### 4.5. Tabel `ai_logs`
 | Kolom | Laravel Blueprint | Constraint & Keterangan |
 | :--- | :--- | :--- |
 | `id` | `$table->id()` | Primary Key |
-| `product_id` | `$table->foreignId('product_id')->nullable()->constrained('products')->nullOnDelete()` | Relasi opsional (bisa `NULL` saat prediksi sebelum produk disimpan) |
+| `product_id` | `$table->foreignId('product_id')->nullable()->constrained('products')->nullOnDelete()` | Relasi opsional (boleh `NULL` saat prediksi sebelum produk disimpan) |
 | `ai_type` | `$table->enum('ai_type', ['CLASSIFICATION', 'GEN_AI_DESCRIPTION'])` | Jenis layanan AI yang dipanggil |
-| `input_text` | `$table->text('input_text')` | Nama barang atau prompt input |
+| `input_text` | `$table->text('input_text')` | Nama barang atau input prompt |
 | `output_result` | `$table->text('output_result')` | Prediksi kategori atau teks deskripsi hasil AI |
 | `confidence_score` | `$table->decimal('confidence_score', 5, 4)->nullable()` | Skor kepercayaan model ML (misal `0.9450`) |
-| `model_name` | `$table->string('model_name', 100)->nullable()` | Nama model ML atau API Gen AI yang digunakan |
+| `model_name` | `$table->string('model_name', 100)->nullable()` | Nama model ML atau model Gemini yang digunakan |
 | `timestamps` | `$table->timestamps()` | `created_at`, `updated_at` |
 
 ---
@@ -215,19 +200,36 @@ Tambahkan kolom ke tabel `users` bawaan Laravel lewat migrasi `add_role_fields_t
 ### Aturan Bisnis Stok
 1. Setiap perubahan stok wajib dibungkus `DB::transaction()` dengan `lockForUpdate()` pada baris `products`.
 2. **`IN`**: `qty_after = qty_before + amount`, `qty_change = +amount`.
-3. **`OUT`**: Tolak dengan HTTP `422` jika `amount > qty_before` (stok tidak boleh menjadi negatif).
-4. **`OPNAME`**: `qty_after = amount`, `qty_change = qty_after - qty_before`, dan otomatis set `products.needs_stock_check = false` karena stok fisik sudah diverifikasi.
-5. **Status Stok (Computed di API Resource):**
+3. **`OUT`**: Ditolak dengan **HTTP `422`** jika `amount > qty_before` (stok tidak boleh negatif).
+4. **`OPNAME`**: `qty_after = amount`, `qty_change = qty_after - qty_before`, dan otomatis set `products.needs_stock_check = false`.
+5. **Sinkronisasi Excel (`POST /api/v1/products/import`)**: Khusus akun `owner` aktif (`auth:sanctum`). Produk baru dengan `qty > 0` mencatat `stock_logs` tipe `IN`; produk lama yang berubah stoknya mencatat `stock_logs` tipe `OPNAME`.
+6. **Status Stok (Computed di `ProductResource`):**
    - `HABIS` jika `qty == 0`
    - `MENIPIS` jika `qty > 0 && qty <= min_stock`
    - `AMAN` jika `qty > min_stock`
 
 ---
 
-## 6. Spesifikasi Seeding Data Awal (`CategorySeeder` & `ProductSeeder`)
+## 6. Spesifikasi Seeding Data Awal (`DatabaseSeeder`)
 
-### 6.1. Master 7 Kategori (`CategorySeeder`)
-> Kode `ATG` dari kasir lama sudah digabung ke `MT` (**Meteran**) oleh tim DS. Kategori `LM` (**Lem**, 1 baris) tetap disimpan di database inventaris meskipun dikeluarkan dari dataset latih model AI (`dataset_klasifikasi`).
+`DatabaseSeeder` menjalankan tiga seeder secara berurutan (semuanya *idempotent* dengan `updateOrCreate`):
+
+### 6.1. Akun Pemilik Default (`UserSeeder`)
+Dipakai untuk login ke dashboard Frontend dan mengakses endpoint terproteksi seperti sinkronisasi Excel:
+
+| Field | Nilai Default |
+| :--- | :--- |
+| `name` | `Pemilik Toko` |
+| `username` | `owner` |
+| `email` | `owner@istanajaya.com` |
+| `password` | `owner123` *(otomatis di-hash lewat cast `password => hashed`)* |
+| `role` | `owner` |
+| `is_active` | `true` |
+
+> **Penting untuk Production:** Segera ubah password akun `owner` sebelum aplikasi dipublikasikan ke internet.
+
+### 6.2. Master 7 Kategori (`CategorySeeder`)
+> Kode `ATG` dari kasir lama sudah digabung ke `MT` (**Meteran**) oleh tim DS. Kategori `LM` (**Lem**, 1 baris asli) tetap disimpan di database inventaris.
 
 | `code` | `name` |
 | :--- | :--- |
@@ -239,49 +241,186 @@ Tambahkan kolom ke tabel `users` bawaan Laravel lewat migrasi `add_role_fields_t
 | `PP` | Pipa |
 | `LM` | Lem |
 
-### 6.2. Aturan Pemetaan `inventaris_clean.csv` → `products` (`ProductSeeder`)
-Letakkan file CSV bersih dari tim DS di `database/data/inventaris_clean.csv`, lalu petakan kolomnya sebagai berikut:
+### 6.3. Data Awal 158 Produk (`ProductSeeder`)
+Membaca `database/data/inventaris_clean.csv` dan memetakan kolomnya sebagai berikut:
 
-| Kolom CSV (`inventaris_clean`) | Kolom Tabel `products` | Aturan Transformasi |
+| Kolom CSV (`inventaris_clean.csv`) | Kolom Tabel `products` | Aturan Transformasi |
 | :--- | :--- | :--- |
-| `kode` | `kode_barang` | Wajib disimpan sebagai string 8 digit (`str_pad(..., 8, '0', STR_PAD_LEFT)`). |
-| `nama_barang` | `nama_barang` | Trim spasi berlebih; pertahankan tanda kutip inci (`"`) dengan parser CSV standar (`fgetcsv`). |
-| `kategori` | `category_id` | Cocokkan dengan `categories.name` untuk mengambil `id`. |
+| `kode` | `kode_barang` | Disimpan sebagai string 8 digit (`str_pad(..., 8, '0', STR_PAD_LEFT)`). |
+| `nama_barang` | `nama_barang` | Trim & rapikan spasi; pertahankan tanda kutip inci (`"`) dengan `fgetcsv`. |
+| `kategori` | `category_id` | Cocokkan case-insensitive dengan `categories.name`. |
 | `dept` | `dept` | Kosong (`""`) dikonversi menjadi `null`. |
-| `barcode` | `barcode` | Simpan sebagai string; kosong (`""`) dikonversi menjadi `null`. |
+| `barcode` | `barcode` | Kosong (`""`) dikonversi menjadi `null`. |
 | `harga` | `harga` | Integer non-negatif. |
-| `qty_bersih` | `qty` | Integer non-negatif (stok awal tampil di aplikasi). |
+| `qty_bersih` | `qty` | Integer non-negatif (stok awal di aplikasi). |
 | `qty_asli` | `qty_asli` | Signed integer; kosong (`""`) dikonversi menjadi `null`. |
-| *(diturunkan dari `qty_asli`)* | `needs_stock_check` | Set `true` jika `qty_asli !== null && qty_asli < 0` (47 produk), selain itu `false`. |
+| *(diturunkan dari `qty_asli`)* | `needs_stock_check` | `true` jika `qty_asli !== null && qty_asli < 0` (47 produk), selain itu `false`. |
 
 ---
 
-## 7. Perintah Setup & Migrasi Awal
+## 7. Panduan Setup Database & Cara Menjalankan
 
+### 7.1. Instalasi Awal
 ```bash
-# 1. Buat database di MariaDB (jika belum dibuat)
-# CREATE DATABASE istana_jaya_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+cd Backend-IstanaJaya
 
-# 2. Bersihkan cache konfigurasi setelah edit .env
-php artisan config:clear
+# 1. Install dependensi PHP
+composer install
 
-# 3. Jalankan seluruh migrasi & seeder kategori (dan produk jika CSV tersedia)
-php artisan migrate:fresh --seed
+# 2. Salin file konfigurasi lingkungan
+cp .env.example .env
 
-# 4. Verifikasi status tabel
-php artisan migrate:status
-
-# 5. Jalankan server API lokal
-php artisan serve --host=127.0.0.1 --port=8000
+# 3. Generate application key
+php artisan key:generate
 ```
 
 ---
 
-## 8. Spesifikasi REST API (`/api/v1/...`)
+### 7.2. Setup Database — Pilih Salah Satu
+
+#### Opsi A: MariaDB / MySQL *(Disarankan untuk Integrasi & Production)*
+
+1. **Pastikan server MariaDB atau MySQL sudah berjalan** di komputermu (Homebrew / XAMPP / Laragon / DBngin):
+   ```bash
+   # Cek versi & engine (MariaDB vs Oracle MySQL)
+   mysql --version
+
+   # Jika memakai Homebrew di macOS:
+   brew services list
+   ```
+2. **Buat database kosong `istana_jaya_db`** lewat terminal `mysql`, TablePlus, DBeaver, atau phpMyAdmin:
+   ```sql
+   CREATE DATABASE IF NOT EXISTS istana_jaya_db
+     CHARACTER SET utf8mb4
+     COLLATE utf8mb4_unicode_ci;
+   ```
+3. **Atur konfigurasi `.env` di `Backend-IstanaJaya/.env`:**
+   ```env
+   APP_NAME="Istana Jaya Inventory API"
+   APP_ENV=local
+   APP_DEBUG=true
+   APP_URL=http://127.0.0.1:8000
+
+   # Gunakan 'mariadb' jika server database adalah MariaDB,
+   # atau 'mysql' jika server database adalah Oracle MySQL 8+.
+   DB_CONNECTION=mariadb
+   DB_HOST=127.0.0.1
+   DB_PORT=3306
+   DB_DATABASE=istana_jaya_db
+   DB_USERNAME=root
+   DB_PASSWORD=
+
+   # Integrasi Unified AI Service (FastAPI)
+   AI_SERVICE_URL=http://127.0.0.1:8001
+   AI_SERVICE_TIMEOUT=120
+   ```
+   > **Catatan Penting:**
+   > - Gunakan `DB_HOST=127.0.0.1` (bukan `localhost`) agar tidak terkena error UNIX socket di macOS.
+   > - Sesuaikan `DB_PORT` jika database lokalmu berjalan di port selain `3306` (misal `3308` pada beberapa setup MAMP/XAMPP/Docker).
+   > - Jika muncul error `Table 'performance_schema.session_status' doesn't exist` saat menjalankan `php artisan db:show`, berarti servermu adalah **MariaDB** — pastikan `DB_CONNECTION=mariadb`.
+
+#### Opsi B: SQLite *(Opsional — Khusus Testing Cepat Lokal Tanpa Server DB)*
+
+1. Buat file SQLite kosong (jika belum ada):
+   ```bash
+   touch database/database.sqlite
+   ```
+2. Atur `.env`:
+   ```env
+   DB_CONNECTION=sqlite
+   # DB_HOST=127.0.0.1
+   # DB_PORT=3306
+   # DB_DATABASE=istana_jaya_db
+   # DB_USERNAME=root
+   # DB_PASSWORD=
+
+   AI_SERVICE_URL=http://127.0.0.1:8001
+   AI_SERVICE_TIMEOUT=120
+   ```
+   > **Catatan:** Jangan gunakan SQLite untuk deployment cloud (*ephemeral filesystem*) karena file `.sqlite` dapat ter-reset saat redeploy.
+
+---
+
+### 7.3. Migrasi, Seeding, & Verifikasi Database
+
+Setiap kali kamu mengubah `.env`, **selalu bersihkan cache konfigurasi** terlebih dahulu:
+
+```bash
+# 1. Bersihkan cache config
+php artisan config:clear
+
+# 2. Jalankan seluruh migrasi & seeder (UserSeeder + CategorySeeder + ProductSeeder)
+php artisan migrate:fresh --seed
+
+# 3. Verifikasi tabel & jumlah data
+php artisan migrate:status
+php artisan db:table users
+php artisan db:table categories
+php artisan db:table products
+```
+
+Hasil yang diharapkan setelah seeding:
+- `users`: **1** akun (`owner`)
+- `categories`: **7** kategori
+- `products`: **158** produk
+
+*(Jika hanya ingin menambah/memperbarui user tanpa mereset database, jalankan `php artisan db:seed --class=UserSeeder`.)*
+
+---
+
+### 7.4. Cara Menjalankan Server
+
+#### Menjalankan Backend Saja
+```bash
+cd Backend-IstanaJaya
+php artisan serve --host=127.0.0.1 --port=8000
+```
+
+Verifikasi API aktif di terminal baru:
+```bash
+curl http://127.0.0.1:8000/api/v1/health
+```
+Output yang diharapkan:
+```json
+{"status":"ok","app":"Istana Jaya Inventory API","timestamp":"..."}
+```
+
+#### Menjalankan Lengkap 3 Layanan (Backend + AI Service + Frontend)
+Buka **3 terminal terpisah**:
+
+1. **Terminal 1 — Backend Laravel (`http://127.0.0.1:8000`):**
+   ```bash
+   cd Backend-IstanaJaya
+   php artisan serve --host=127.0.0.1 --port=8000
+   ```
+2. **Terminal 2 — Unified AI Service FastAPI (`http://127.0.0.1:8001`):**
+   ```bash
+   cd IstanaJaya_AI_Integration
+   source .venv/bin/activate
+   uvicorn app:app --host 127.0.0.1 --port 8001 --reload
+   ```
+3. **Terminal 3 — Frontend React + Vite (`http://localhost:5173`):**
+   ```bash
+   cd Istana_Jaya_Inventory_Frontend_React
+   npm run dev
+   ```
+
+Lalu buka `http://localhost:5173` di browser dan login dengan akun default dari `UserSeeder`:
+- **Username:** `owner` (atau `owner@istanajaya.com`)
+- **Password:** `owner123`
+
+#### Troubleshooting Cepat
+- **Frontend muncul `Permintaan API gagal (500)` tanpa log baru di `storage/logs/laravel.log`:** Pastikan server Laravel benar-benar menyala di `127.0.0.1:8000` (Vite proxy mengembalikan HTTP `500` saat port `8000` mati).
+- **Baru edit `.env` tapi masih membaca database lama:** Hentikan `php artisan serve` (`Ctrl + C`), jalankan `php artisan config:clear`, lalu jalankan `php artisan serve` kembali.
+- **Error `503` saat klik *Bantu dengan AI*:** Pastikan Terminal 2 (`uvicorn` di port `8001`) sudah aktif dan `GEMINI_API_KEY` valid di `IstanaJaya_AI_Integration/.env`.
+
+---
+
+## 8. Spesifikasi REST API (`/api/v1/...` — 24 Routes)
 
 - **Base URL Lokal:** `http://127.0.0.1:8000/api/v1`
 - **Format:** JSON (`Accept: application/json`, `Content-Type: application/json`)
-- **Mode MVP (Auth Opsional):** Seluruh endpoint inventaris, kategori, dashboard, stok, dan AI dapat diakses langsung tanpa login. Jika frontend mengirim header `Authorization: Bearer <token>`, `user_id` otomatis dicatat pada `stock_logs`.
+- **Autentikasi:** Endpoint `/auth/me`, `/auth/logout`, dan `/products/import` (wajib role `owner` aktif) dilindungi middleware `auth:sanctum` (`Authorization: Bearer <token>`). Pada endpoint mutasi stok (`POST /products/{id}/stock`) dan tambah produk, jika Bearer Token dikirim, `user_id` otomatis dicatat di `stock_logs`.
 
 ### 8.1. Health & Dashboard
 | Method | Endpoint | Keterangan |
@@ -298,15 +437,16 @@ php artisan serve --host=127.0.0.1 --port=8000
 | `PUT/PATCH` | `/api/v1/categories/{id}` | Perbarui kategori |
 | `DELETE` | `/api/v1/categories/{id}` | Hapus kategori (HTTP `409` jika masih dipakai produk) |
 
-### 8.3. Katalog & Pencarian Produk (`products`)
-| Method | Endpoint | Keterangan |
-| :--- | :--- | :--- |
-| `GET` | `/api/v1/products` | Daftar produk terpaginasi dengan pencarian & filter |
-| `GET` | `/api/v1/products/lookup?code=...` | Pencarian instan exact match by `barcode` atau `kode_barang` (cocok untuk barcode scanner) |
-| `POST` | `/api/v1/products` | Tambah produk baru (otomatis pad `kode_barang` 8 digit & catat `stock_logs` awal jika `qty > 0`) |
-| `GET` | `/api/v1/products/{id}` | Detail produk beserta kategori, 20 `stock_logs` terbaru, dan 10 `ai_logs` terbaru |
-| `PUT/PATCH` | `/api/v1/products/{id}` | Perbarui metadata produk (bukan perubahan stok) |
-| `DELETE` | `/api/v1/products/{id}` | Soft-deactivate produk (`is_active = false`) |
+### 8.3. Katalog, Pencarian, & Sinkronisasi Excel Produk (`products`)
+| Method | Endpoint | Auth | Keterangan |
+| :--- | :--- | :---: | :--- |
+| `GET` | `/api/v1/products` | — | Daftar produk terpaginasi dengan pencarian & filter |
+| `GET` | `/api/v1/products/lookup?code=...` | — | Pencarian exact match by `barcode` atau `kode_barang` (barcode scanner) |
+| `POST` | `/api/v1/products/import` | Bearer (`owner`) | Sinkronisasi / impor massal dari baris Excel yang sudah diparse Frontend (maks 1000 baris per request) |
+| `POST` | `/api/v1/products` | — | Tambah produk baru (auto-pad `kode_barang` 8 digit & catat `stock_logs` `IN` jika `qty > 0`) |
+| `GET` | `/api/v1/products/{id}` | — | Detail produk beserta kategori, 20 `stock_logs` terbaru, dan 10 `ai_logs` terbaru |
+| `PUT/PATCH` | `/api/v1/products/{id}` | — | Perbarui metadata produk (bukan perubahan stok) |
+| `DELETE` | `/api/v1/products/{id}` | — | Soft-deactivate produk (`is_active = false`) |
 
 **Query Parameters `GET /api/v1/products`:**
 - `search` — cari di `nama_barang`, `kode_barang`, `barcode`, atau `lokasi_rak`
@@ -335,6 +475,27 @@ php artisan serve --host=127.0.0.1 --port=8000
   "deskripsi": "Lampu LED hemat energi 12W cahaya putih."
 }
 ```
+
+**Contoh Request `POST /api/v1/products/import` (Header `Authorization: Bearer <owner-token>`):**
+```json
+{
+  "rows": [
+    {
+      "kode_barang": "00001415",
+      "nama_barang": "BOLA LAMPU STARLUX EXO 5 W",
+      "kategori": "Bola Lampu",
+      "harga": 15000,
+      "qty": 210,
+      "satuan": "pcs",
+      "dept": "LP",
+      "barcode": "8990100658053",
+      "min_stock": 5,
+      "lokasi_rak": "RAK-A1"
+    }
+  ]
+}
+```
+Respons: `{ "message": "...", "data": { "created": 0, "updated": 1, "unchanged": 0, "total": 1 } }`.
 
 ### 8.4. Pergerakan & Riwayat Stok (`stock_logs`)
 | Method | Endpoint | Keterangan |
@@ -381,13 +542,13 @@ php artisan serve --host=127.0.0.1 --port=8000
   "apply_to_product": true
 }
 ```
-> Jika service FastAPI sedang tidak aktif, API akan mengembalikan **HTTP `503 Service Unavailable`** dengan pesan JSON yang rapi.
+> Jika service FastAPI sedang tidak aktif atau timeout, API mengembalikan **HTTP `503 Service Unavailable`** dengan pesan JSON yang rapi.
 
-### 8.6. Autentikasi Opsional (`users` — Sanctum Bearer Token)
+### 8.6. Autentikasi (`users` — Sanctum Bearer Token)
 | Method | Endpoint | Auth | Keterangan |
 | :--- | :--- | :---: | :--- |
 | `POST` | `/api/v1/auth/register` | Publik | Daftar akun (`name`, `username`, `email`, `password`, `password_confirmation`, `role`: `owner`\|`staff`) |
-| `POST` | `/api/v1/auth/login` | Publik | Login dengan `login` (bisa `email` atau `username`) dan `password` → mengembalikan Bearer `token` |
+| `POST` | `/api/v1/auth/login` | Publik | Login dengan `login` (`email` atau `username`) dan `password` → mengembalikan Bearer `token` |
 | `GET` | `/api/v1/auth/me` | Bearer | Ambil profil user yang sedang login |
 | `POST` | `/api/v1/auth/logout` | Bearer | Revoke token aktif |
 
@@ -395,42 +556,27 @@ php artisan serve --host=127.0.0.1 --port=8000
 
 ## 9. Integrasi Frontend (React + Vite & CORS)
 
-Konfigurasi CORS tersedia di `config/cors.php` dan secara default mengizinkan origin lokal Vite (`http://localhost:5173`, `http://127.0.0.1:5173`, `http://localhost:3000`, serta port localhost lainnya). Untuk production, set env:
+Pada development lokal, Frontend React (`Istana_Jaya_Inventory_Frontend_React`) meneruskan request `/api/*` melalui Vite proxy ke Laravel:
 
 ```env
-CORS_ALLOWED_ORIGINS=https://domain-frontend-anda.com
+# Istana_Jaya_Inventory_Frontend_React/.env
+VITE_USE_MOCK_DATA=false
+VITE_API_BASE_URL=/api/v1
+VITE_BACKEND_PROXY_TARGET=http://127.0.0.1:8000
 ```
 
-### Contoh Setup di React + Vite
-Tambahkan di `.env` project frontend:
-```env
-VITE_API_URL=http://127.0.0.1:8000/api/v1
-```
-
-Contoh pemanggilan API dengan `fetch`:
-```js
-const API_URL = import.meta.env.VITE_API_URL;
-
-export async function getProducts(params = {}) {
-  const query = new URLSearchParams(params).toString();
-  const res = await fetch(`${API_URL}/products?${query}`, {
-    headers: { Accept: 'application/json' },
-  });
-  if (!res.ok) throw await res.json();
-  return res.json();
-}
-```
+Konfigurasi CORS tersedia di `config/cors.php` (saat ini mengizinkan `http://localhost:5173`, `http://127.0.0.1:5173`, dan `http://192.168.56.1:5173`). Untuk deployment production, tambahkan domain Frontend production pada `allowed_origins` di `config/cors.php` (atau baca dari environment variable) dan atur `VITE_API_BASE_URL=https://domain-api-anda.com/api/v1` di Frontend.
 
 ---
 
 ## 10. Pengujian (Automated Testing)
 
-Proyek dilengkapi feature test lengkap di `tests/Feature/InventoryApiTest.php` (menggunakan SQLite in-memory sehingga aman tanpa menyentuh database lokal):
+Proyek dilengkapi **10 feature tests (92 assertions)** di `tests/Feature/InventoryApiTest.php` yang menggunakan SQLite in-memory (`phpunit.xml`) sehingga aman dijalankan tanpa menyentuh database MySQL/MariaDB lokal:
 
 ```bash
 # Jalankan seluruh test API
 php artisan test
 
-# Lihat seluruh daftar route API
+# Lihat seluruh daftar 24 route API
 php artisan route:list --path=api
 ```
