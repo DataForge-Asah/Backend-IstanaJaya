@@ -78,6 +78,44 @@ class AuthController extends Controller
         ]);
     }
 
+    public function updateProfile(Request $request): JsonResponse
+    {
+        $user = $request->user();
+
+        $validated = $request->validate([
+            'name' => ['required', 'string', 'max:255'],
+            'username' => ['required', 'string', 'max:50', Rule::unique('users', 'username')->ignore($user->id)],
+            'email' => ['required', 'string', 'email', 'max:255', Rule::unique('users', 'email')->ignore($user->id)],
+            'current_password' => ['nullable', 'required_with:password', 'string'],
+            'password' => ['nullable', 'string', 'min:8', 'confirmed'],
+        ]);
+
+        if (! empty($validated['password'])) {
+            if (! Hash::check((string) ($validated['current_password'] ?? ''), $user->password)) {
+                return response()->json([
+                    'message' => 'Password saat ini tidak sesuai.',
+                    'errors' => [
+                        'current_password' => ['Password saat ini tidak sesuai.'],
+                    ],
+                ], 422);
+            }
+
+            $user->password = $validated['password']; // otomatis di-hash oleh cast 'password' => 'hashed'
+        }
+
+        $user->name = $validated['name'];
+        $user->username = $validated['username'];
+        $user->email = $validated['email'];
+        $user->save();
+
+        return response()->json([
+            'message' => 'Profil berhasil diperbarui.',
+            'data' => [
+                'user' => new UserResource($user->fresh()),
+            ],
+        ]);
+    }
+
     public function me(Request $request): UserResource
     {
         return new UserResource($request->user());
