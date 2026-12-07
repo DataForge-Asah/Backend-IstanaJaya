@@ -8,17 +8,17 @@ class StoreCategoryRequest extends FormRequest
 {
     public function authorize(): bool
     {
-        return true;
+        return (bool) ($this->user()?->is_active ?? false);
     }
 
     protected function prepareForValidation(): void
     {
-        if ($this->has('code')) {
-            $this->merge(['code' => strtoupper(trim((string) $this->input('code')))]);
+        if ($this->has('code') && is_string($this->input('code'))) {
+            $this->merge(['code' => strtoupper(trim($this->input('code')))]);
         }
 
-        if ($this->has('name')) {
-            $this->merge(['name' => trim((string) $this->input('name'))]);
+        if ($this->has('name') && is_string($this->input('name'))) {
+            $this->merge(['name' => trim($this->input('name'))]);
         }
     }
 

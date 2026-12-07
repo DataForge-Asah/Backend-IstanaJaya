@@ -297,9 +297,12 @@ php artisan key:generate
 3. **Atur konfigurasi `.env` di `Backend-IstanaJaya/.env`:**
    ```env
    APP_NAME="Istana Jaya Inventory API"
-   APP_ENV=local
-   APP_DEBUG=true
+   APP_ENV=production
+   APP_DEBUG=false
    APP_URL=http://127.0.0.1:8000
+
+   # Masa berlaku token Sanctum (menit; default 1440 = 24 jam)
+   SANCTUM_EXPIRATION=1440
 
    # Gunakan 'mariadb' jika server database adalah MariaDB,
    # atau 'mysql' jika server database adalah Oracle MySQL 8+.
@@ -315,6 +318,7 @@ php artisan key:generate
    AI_SERVICE_TIMEOUT=120
    ```
    > **Catatan Penting:**
+   > - Selalu pastikan `APP_DEBUG=false` dan `APP_ENV=production` pada lingkungan produksi (gunakan `APP_DEBUG=true` hanya di pengembangan lokal).
    > - Gunakan `DB_HOST=127.0.0.1` (bukan `localhost`) agar tidak terkena error UNIX socket di macOS.
    > - Sesuaikan `DB_PORT` jika database lokalmu berjalan di port selain `3306` (misal `3308` pada beberapa setup MAMP/XAMPP/Docker).
    > - Jika muncul error `Table 'performance_schema.session_status' doesn't exist` saat menjalankan `php artisan db:show`, berarti servermu adalah **MariaDB** — pastikan `DB_CONNECTION=mariadb`.

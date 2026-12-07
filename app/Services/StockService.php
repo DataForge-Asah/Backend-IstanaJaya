@@ -18,8 +18,8 @@ class StockService
         Product $product,
         string $changeType,
         int $amount,
-        ?string $note = null,
-        ?int $userId = null,
+        ?string $note,
+        int $userId,
     ): array {
         return DB::transaction(function () use ($product, $changeType, $amount, $note, $userId): array {
             /** @var Product $lockedProduct */
@@ -31,6 +31,14 @@ class StockService
             $qtyBefore = $lockedProduct->qty;
 
             if ($changeType === 'IN') {
+                if ($amount > Product::MAX_INT_VALUE - $qtyBefore) {
+                    throw ValidationException::withMessages([
+                        'amount' => [
+                            'Jumlah stok akhir melebihi batas maksimum yang diizinkan ('.Product::MAX_INT_VALUE.').',
+                        ],
+                    ]);
+                }
+
                 $qtyAfter = $qtyBefore + $amount;
                 $qtyChange = $amount;
             } elseif ($changeType === 'OUT') {
@@ -44,11 +52,22 @@ class StockService
 
                 $qtyAfter = $qtyBefore - $amount;
                 $qtyChange = -$amount;
-            } else {
-                // OPNAME
+            } elseif ($changeType === 'OPNAME') {
+                if ($amount > Product::MAX_INT_VALUE) {
+                    throw ValidationException::withMessages([
+                        'amount' => [
+                            'Jumlah stok melebihi batas maksimum yang diizinkan ('.Product::MAX_INT_VALUE.').',
+                        ],
+                    ]);
+                }
+
                 $qtyAfter = $amount;
                 $qtyChange = $qtyAfter - $qtyBefore;
                 $lockedProduct->needs_stock_check = false;
+            } else {
+                throw ValidationException::withMessages([
+                    'change_type' => ['Tipe perubahan stok tidak valid.'],
+                ]);
             }
 
             $lockedProduct->qty = $qtyAfter;
@@ -71,6 +90,6 @@ class StockService
                 'product' => $lockedProduct,
                 'stock_log' => $stockLog,
             ];
-        });
+        }, 3);
     }
 }

@@ -1,4 +1,5 @@
 <?php
+
 use App\Http\Controllers\Api\V1\AiController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\CategoryController;
@@ -8,46 +9,50 @@ use App\Http\Controllers\Api\V1\StockController;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->group(function (): void {
-    Route::get('/health', fn () => response()->json([
+    // Public basic health check (tanpa informasi sensitif server/DB)
+    Route::middleware('throttle:api')->get('/health', fn () => response()->json([
         'status' => 'ok',
-        'app' => config('app.name'),
         'timestamp' => now()->toISOString(),
     ]));
 
-    // Auth (Opsional — Sanctum Bearer Token)
+    // Public login endpoint (rate-limited)
     Route::prefix('auth')->group(function (): void {
-        Route::post('/register', [AuthController::class, 'register']);
-        Route::post('/login', [AuthController::class, 'login']);
+        Route::middleware('throttle:auth-login')->post('/login', [AuthController::class, 'login']);
+    });
 
-        Route::middleware('auth:sanctum')->group(function (): void {
+    // Seluruh endpoint operasional wajib autentikasi Sanctum + akun aktif
+    Route::middleware(['auth:sanctum', 'active', 'throttle:api'])->group(function (): void {
+        Route::prefix('auth')->group(function (): void {
+            Route::middleware(['owner', 'throttle:auth-register'])->post('/register', [AuthController::class, 'register']);
             Route::get('/me', [AuthController::class, 'me']);
             Route::put('/profile', [AuthController::class, 'updateProfile']);
             Route::post('/logout', [AuthController::class, 'logout']);
+            Route::post('/logout-all', [AuthController::class, 'logoutAll']);
         });
-    });
 
-    // Dashboard Ringkasan Inventaris
-    Route::get('/dashboard/summary', [DashboardController::class, 'summary']);
+        // Dashboard Ringkasan Inventaris
+        Route::get('/dashboard/summary', [DashboardController::class, 'summary']);
 
-    // Master Kategori
-    Route::apiResource('categories', CategoryController::class);
+        // Master Kategori
+        Route::apiResource('categories', CategoryController::class);
 
-    // Import Excel hanya dapat dijalankan setelah login owner.
-    Route::middleware('auth:sanctum')->post('/products/import', [ProductController::class, 'import']);
+        // Import Excel hanya dapat dijalankan oleh owner aktif
+        Route::middleware('owner')->post('/products/import', [ProductController::class, 'import']);
 
-    // Katalog & Pencarian Produk
-    Route::get('/products/lookup', [ProductController::class, 'lookup']);
-    Route::apiResource('products', ProductController::class);
+        // Katalog & Pencarian Produk
+        Route::get('/products/lookup', [ProductController::class, 'lookup']);
+        Route::apiResource('products', ProductController::class);
 
-    // Pergerakan & Riwayat Stok (IN / OUT / OPNAME)
-    Route::post('/products/{product}/stock', [StockController::class, 'adjust']);
-    Route::get('/products/{product}/stock-logs', [StockController::class, 'productLogs']);
-    Route::get('/stock-logs', [StockController::class, 'index']);
+        // Pergerakan & Riwayat Stok (IN / OUT / OPNAME)
+        Route::post('/products/{product}/stock', [StockController::class, 'adjust']);
+        Route::get('/products/{product}/stock-logs', [StockController::class, 'productLogs']);
+        Route::get('/stock-logs', [StockController::class, 'index']);
 
-    // Integrasi Layanan AI (FastAPI ML & Gen AI)
-    Route::prefix('ai')->group(function (): void {
-        Route::post('/classify', [AiController::class, 'classify']);
-        Route::post('/generate-description', [AiController::class, 'generateDescription']);
-        Route::get('/logs', [AiController::class, 'logs']);
+        // Integrasi Layanan AI (FastAPI ML & Gen AI)
+        Route::prefix('ai')->group(function (): void {
+            Route::middleware('throttle:ai')->post('/classify', [AiController::class, 'classify']);
+            Route::middleware('throttle:ai')->post('/generate-description', [AiController::class, 'generateDescription']);
+            Route::get('/logs', [AiController::class, 'logs']);
+        });
     });
 });

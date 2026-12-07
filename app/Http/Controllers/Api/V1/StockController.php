@@ -26,7 +26,7 @@ class StockController extends Controller
             changeType: $validated['change_type'],
             amount: (int) $validated['amount'],
             note: $validated['note'] ?? null,
-            userId: $request->user('sanctum')?->id,
+            userId: $request->user()->id,
         );
 
         return response()->json([
@@ -59,18 +59,21 @@ class StockController extends Controller
             $query->where('product_id', (int) $productId);
         }
 
-        if ($changeType = strtoupper(trim((string) $request->query('change_type', '')))) {
+        $changeTypeParam = $request->query('change_type', '');
+        if (is_string($changeTypeParam) && ($changeType = strtoupper(trim($changeTypeParam))) !== '') {
             if (in_array($changeType, ['IN', 'OUT', 'OPNAME'], true)) {
                 $query->where('change_type', $changeType);
             }
         }
 
-        if ($dateFrom = $request->query('date_from')) {
-            $query->whereDate('created_at', '>=', (string) $dateFrom);
+        $dateFrom = $request->query('date_from');
+        if (is_string($dateFrom) && trim($dateFrom) !== '') {
+            $query->whereDate('created_at', '>=', trim($dateFrom));
         }
 
-        if ($dateTo = $request->query('date_to')) {
-            $query->whereDate('created_at', '<=', (string) $dateTo);
+        $dateTo = $request->query('date_to');
+        if (is_string($dateTo) && trim($dateTo) !== '') {
+            $query->whereDate('created_at', '<=', trim($dateTo));
         }
 
         $perPage = min(max((int) $request->query('per_page', 15), 1), 100);

@@ -9,6 +9,7 @@ use App\Http\Resources\ProductResource;
 use App\Models\Category;
 use App\Models\Product;
 use App\Models\StockLog;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -19,6 +20,15 @@ class ProductController extends Controller
 {
     public function index(Request $request): AnonymousResourceCollection
     {
+        $validated = $request->validate([
+            'search' => ['nullable', 'string', 'max:100'],
+            'category_code' => ['nullable', 'string', 'max:10'],
+            'dept' => ['nullable', 'string', 'max:10'],
+            'status' => ['nullable', 'string', 'max:20'],
+            'sort_by' => ['nullable', 'string', 'max:30'],
+            'sort_dir' => ['nullable', 'string', 'max:10'],
+        ]);
+
         $query = Product::query()->with('category');
 
         $isActiveParam = $request->query('is_active', 'true');
@@ -27,12 +37,14 @@ class ProductController extends Controller
             $query->where('is_active', $isActive ?? true);
         }
 
-        if ($search = trim((string) $request->query('search', ''))) {
-            $query->where(function ($q) use ($search): void {
-                $q->where('nama_barang', 'like', "%{$search}%")
-                    ->orWhere('kode_barang', 'like', "%{$search}%")
-                    ->orWhere('barcode', 'like', "%{$search}%")
-                    ->orWhere('lokasi_rak', 'like', "%{$search}%");
+        if (($search = trim((string) ($validated['search'] ?? ''))) !== '') {
+            $escaped = $this->escapeLike($search);
+            $pattern = "%{$escaped}%";
+            $query->where(function ($q) use ($pattern): void {
+                $q->whereRaw("nama_barang LIKE ? ESCAPE '!'", [$pattern])
+                    ->orWhereRaw("kode_barang LIKE ? ESCAPE '!'", [$pattern])
+                    ->orWhereRaw("barcode LIKE ? ESCAPE '!'", [$pattern])
+                    ->orWhereRaw("lokasi_rak LIKE ? ESCAPE '!'", [$pattern]);
             });
         }
 
@@ -40,11 +52,11 @@ class ProductController extends Controller
             $query->where('category_id', (int) $categoryId);
         }
 
-        if ($categoryCode = trim((string) $request->query('category_code', ''))) {
+        if (($categoryCode = trim((string) ($validated['category_code'] ?? ''))) !== '') {
             $query->whereHas('category', fn ($q) => $q->where('code', strtoupper($categoryCode)));
         }
 
-        if ($dept = trim((string) $request->query('dept', ''))) {
+        if (($dept = trim((string) ($validated['dept'] ?? ''))) !== '') {
             $query->where('dept', strtoupper($dept));
         }
 
@@ -55,7 +67,7 @@ class ProductController extends Controller
             }
         }
 
-        if ($status = strtoupper(trim((string) $request->query('status', '')))) {
+        if (($status = strtoupper(trim((string) ($validated['status'] ?? '')))) !== '') {
             if ($status === 'HABIS') {
                 $query->where('qty', 0);
             } elseif ($status === 'MENIPIS') {
@@ -66,10 +78,10 @@ class ProductController extends Controller
         }
 
         $allowedSort = ['nama_barang', 'kode_barang', 'harga', 'qty', 'updated_at', 'created_at'];
-        $sortBy = in_array($request->query('sort_by'), $allowedSort, true)
-            ? (string) $request->query('sort_by')
+        $sortBy = in_array($validated['sort_by'] ?? null, $allowedSort, true)
+            ? (string) $validated['sort_by']
             : 'nama_barang';
-        $sortDir = strtolower((string) $request->query('sort_dir', 'asc')) === 'desc' ? 'desc' : 'asc';
+        $sortDir = strtolower((string) ($validated['sort_dir'] ?? 'asc')) === 'desc' ? 'desc' : 'asc';
 
         $perPage = min(max((int) $request->query('per_page', 15), 1), 100);
 
@@ -80,7 +92,6 @@ class ProductController extends Controller
 
         return ProductResource::collection($products);
     }
-
 
     /**
      * Import products from an Excel workbook parsed by the frontend.
@@ -95,37 +106,33 @@ class ProductController extends Controller
 
         $validated = $request->validate([
             'rows' => ['required', 'array', 'min:1', 'max:1000'],
-            'rows.*.kode_barang' => ['required', 'string', 'max:8'],
+            'rows.*.kode_barang' => ['required', 'string', 'regex:/^[0-9]{1,8}$/'],
             'rows.*.nama_barang' => ['required', 'string', 'max:150'],
             'rows.*.kategori' => ['required', 'string', 'max:100'],
-            'rows.*.harga' => ['required', 'integer', 'min:0'],
-            'rows.*.qty' => ['required', 'integer', 'min:0'],
+            'rows.*.harga' => ['required', 'integer', 'min:0', 'max:'.Product::MAX_INT_VALUE],
+            'rows.*.qty' => ['required', 'integer', 'min:0', 'max:'.Product::MAX_INT_VALUE],
             'rows.*.dept' => ['nullable', 'string', 'max:10'],
             'rows.*.barcode' => ['nullable', 'string', 'max:30'],
-            'rows.*.qty_asli' => ['nullable', 'integer'],
+            'rows.*.qty_asli' => ['nullable', 'integer', 'min:'.Product::MIN_SIGNED_INT_VALUE, 'max:'.Product::MAX_INT_VALUE],
             'rows.*.satuan' => ['nullable', 'string', 'max:30'],
-            'rows.*.min_stock' => ['nullable', 'integer', 'min:0'],
+            'rows.*.min_stock' => ['nullable', 'integer', 'min:0', 'max:'.Product::MAX_INT_VALUE],
             'rows.*.lokasi_rak' => ['nullable', 'string', 'max:50'],
-            'rows.*.deskripsi' => ['nullable', 'string'],
+            'rows.*.deskripsi' => ['nullable', 'string', 'max:'.Product::MAX_DESCRIPTION_LENGTH],
             'rows.*.needs_stock_check' => ['nullable', 'boolean'],
             'rows.*.is_active' => ['nullable', 'boolean'],
         ]);
 
-        $rows = $validated['rows'];
-        $categoryMap = Category::query()->get()->keyBy(
-            fn (Category $category): string => mb_strtolower(trim($category->name))
-        );
-
+        $rows = [];
         $seenCodes = [];
         $seenBarcodes = [];
 
-        foreach ($rows as $index => &$row) {
+        foreach ($validated['rows'] as $index => $row) {
             $rawCode = trim((string) $row['kode_barang']);
-            $code = strlen($rawCode) < 8 ? str_pad($rawCode, 8, '0', STR_PAD_LEFT) : $rawCode;
+            $code = str_pad($rawCode, 8, '0', STR_PAD_LEFT);
 
-            if (strlen($code) !== 8) {
+            if (! preg_match('/^[0-9]{8}$/', $code)) {
                 throw ValidationException::withMessages([
-                    "rows.{$index}.kode_barang" => ['Kode barang harus terdiri dari maksimal 8 digit.'],
+                    "rows.{$index}.kode_barang" => ['Kode barang harus terdiri dari 1 hingga 8 digit angka.'],
                 ]);
             }
 
@@ -135,14 +142,6 @@ class ProductController extends Controller
                 ]);
             }
             $seenCodes[$code] = true;
-
-            $categoryName = mb_strtolower(trim((string) $row['kategori']));
-            $category = $categoryMap->get($categoryName);
-            if (! $category) {
-                throw ValidationException::withMessages([
-                    "rows.{$index}.kategori" => ["Kategori '{$row['kategori']}' belum terdaftar di website. Tambahkan kategori tersebut terlebih dahulu."],
-                ]);
-            }
 
             $barcode = trim((string) ($row['barcode'] ?? ''));
             $barcode = $barcode === '' ? null : $barcode;
@@ -154,110 +153,140 @@ class ProductController extends Controller
                     ]);
                 }
                 $seenBarcodes[$barcode] = true;
-
-                $barcodeOwner = Product::query()
-                    ->where('barcode', $barcode)
-                    ->where('kode_barang', '!=', $code)
-                    ->exists();
-
-                if ($barcodeOwner) {
-                    throw ValidationException::withMessages([
-                        "rows.{$index}.barcode" => ["Barcode {$barcode} sudah digunakan oleh produk lain."],
-                    ]);
-                }
             }
 
             $row['kode_barang'] = $code;
-            $row['category_id'] = $category->id;
             $row['barcode'] = $barcode;
+            $row['_row_index'] = $index;
+            $rows[] = $row;
         }
-        unset($row);
 
-        $userId = $request->user()?->id;
+        // Urutkan deterministik berdasarkan kode_barang untuk mencegah InnoDB AB-BA deadlock saat lockForUpdate().
+        usort($rows, static fn (array $a, array $b): int => strcmp($a['kode_barang'], $b['kode_barang']));
 
-        $counts = DB::transaction(function () use ($rows, $userId): array {
-            $created = 0;
-            $updated = 0;
-            $unchanged = 0;
+        $userId = $request->user()->id;
 
-            foreach ($rows as $row) {
-                $product = Product::query()
-                    ->where('kode_barang', $row['kode_barang'])
-                    ->lockForUpdate()
-                    ->first();
+        try {
+            $counts = DB::transaction(function () use ($rows, $userId): array {
+                $categoryMap = Category::query()->get()->keyBy(
+                    fn (Category $category): string => mb_strtolower(trim($category->name))
+                );
 
-                $isNew = $product === null;
-                $qtyBefore = $product?->qty ?? 0;
-                $qtyAfter = (int) $row['qty'];
+                $created = 0;
+                $updated = 0;
+                $unchanged = 0;
 
-                $attributes = [
-                    'nama_barang' => trim($row['nama_barang']),
-                    'category_id' => $row['category_id'],
-                    'dept' => trim((string) ($row['dept'] ?? '')) ?: null,
-                    'barcode' => $row['barcode'],
-                    'harga' => (int) $row['harga'],
-                    'qty' => $qtyAfter,
-                    'qty_asli' => $row['qty_asli'] ?? $product?->qty_asli,
-                    'needs_stock_check' => (bool) ($row['needs_stock_check'] ?? false),
-                    'satuan' => trim((string) ($row['satuan'] ?? $product?->satuan ?? 'pcs')) ?: ($product?->satuan ?? 'pcs'),
-                    'min_stock' => (int) ($row['min_stock'] ?? $product?->min_stock ?? 5),
-                    'lokasi_rak' => array_key_exists('lokasi_rak', $row)
-                        ? ($row['lokasi_rak'] === null ? $product?->lokasi_rak : (trim((string) $row['lokasi_rak']) ?: null))
-                        : $product?->lokasi_rak,
-                    'deskripsi' => array_key_exists('deskripsi', $row)
-                        ? ($row['deskripsi'] === null ? $product?->deskripsi : (trim((string) $row['deskripsi']) ?: null))
-                        : $product?->deskripsi,
-                    'is_active' => (bool) ($row['is_active'] ?? $product?->is_active ?? true),
-                ];
+                foreach ($rows as $row) {
+                    $rowIndex = $row['_row_index'];
+                    $categoryName = mb_strtolower(trim((string) $row['kategori']));
+                    $category = $categoryMap->get($categoryName);
 
-                if ($isNew) {
-                    $product = Product::query()->create([
-                        'kode_barang' => $row['kode_barang'],
-                        ...$attributes,
-                    ]);
-                    $created++;
-
-                    if ($qtyAfter > 0) {
-                        StockLog::query()->create([
-                            'product_id' => $product->id,
-                            'user_id' => $userId,
-                            'change_type' => 'IN',
-                            'qty_before' => 0,
-                            'qty_change' => $qtyAfter,
-                            'qty_after' => $qtyAfter,
-                            'note' => 'Stok awal melalui impor Excel',
+                    if (! $category) {
+                        throw ValidationException::withMessages([
+                            "rows.{$rowIndex}.kategori" => ['Kategori pada baris ini belum terdaftar di website. Tambahkan kategori tersebut terlebih dahulu.'],
                         ]);
                     }
-                } else {
-                    $product->fill($attributes);
-                    if ($product->isDirty()) {
-                        $product->save();
-                        $updated++;
+
+                    if ($row['barcode'] !== null) {
+                        $barcodeOwner = Product::query()
+                            ->where('barcode', $row['barcode'])
+                            ->where('kode_barang', '!=', $row['kode_barang'])
+                            ->lockForUpdate()
+                            ->exists();
+
+                        if ($barcodeOwner) {
+                            throw ValidationException::withMessages([
+                                "rows.{$rowIndex}.barcode" => ["Barcode {$row['barcode']} sudah digunakan oleh produk lain."],
+                            ]);
+                        }
+                    }
+
+                    $product = Product::query()
+                        ->where('kode_barang', $row['kode_barang'])
+                        ->lockForUpdate()
+                        ->first();
+
+                    $isNew = $product === null;
+                    $qtyBefore = $product?->qty ?? 0;
+                    $qtyAfter = (int) $row['qty'];
+
+                    $attributes = [
+                        'nama_barang' => preg_replace('/\s+/', ' ', trim($row['nama_barang'])) ?? trim($row['nama_barang']),
+                        'category_id' => $category->id,
+                        'dept' => ($dept = trim((string) ($row['dept'] ?? ''))) !== '' ? strtoupper($dept) : null,
+                        'barcode' => $row['barcode'],
+                        'harga' => (int) $row['harga'],
+                        'qty' => $qtyAfter,
+                        'qty_asli' => $row['qty_asli'] ?? $product?->qty_asli,
+                        'needs_stock_check' => (bool) ($row['needs_stock_check'] ?? false),
+                        'satuan' => trim((string) ($row['satuan'] ?? $product?->satuan ?? 'pcs')) ?: ($product?->satuan ?? 'pcs'),
+                        'min_stock' => (int) ($row['min_stock'] ?? $product?->min_stock ?? 5),
+                        'lokasi_rak' => array_key_exists('lokasi_rak', $row)
+                            ? ($row['lokasi_rak'] === null ? $product?->lokasi_rak : (trim((string) $row['lokasi_rak']) ?: null))
+                            : $product?->lokasi_rak,
+                        'deskripsi' => array_key_exists('deskripsi', $row)
+                            ? ($row['deskripsi'] === null ? $product?->deskripsi : (trim((string) $row['deskripsi']) ?: null))
+                            : $product?->deskripsi,
+                        'is_active' => (bool) ($row['is_active'] ?? $product?->is_active ?? true),
+                    ];
+
+                    if ($isNew) {
+                        $product = Product::query()->create([
+                            'kode_barang' => $row['kode_barang'],
+                            ...$attributes,
+                        ]);
+                        $created++;
+
+                        if ($qtyAfter > 0) {
+                            StockLog::query()->create([
+                                'product_id' => $product->id,
+                                'user_id' => $userId,
+                                'change_type' => 'IN',
+                                'qty_before' => 0,
+                                'qty_change' => $qtyAfter,
+                                'qty_after' => $qtyAfter,
+                                'note' => 'Stok awal melalui impor Excel',
+                            ]);
+                        }
                     } else {
-                        $unchanged++;
-                    }
+                        $product->fill($attributes);
+                        if ($product->isDirty()) {
+                            $product->save();
+                            $updated++;
+                        } else {
+                            $unchanged++;
+                        }
 
-                    if ($qtyBefore !== $qtyAfter) {
-                        StockLog::query()->create([
-                            'product_id' => $product->id,
-                            'user_id' => $userId,
-                            'change_type' => 'OPNAME',
-                            'qty_before' => $qtyBefore,
-                            'qty_change' => $qtyAfter - $qtyBefore,
-                            'qty_after' => $qtyAfter,
-                            'note' => 'Penyesuaian stok melalui sinkronisasi Excel',
-                        ]);
+                        if ($qtyBefore !== $qtyAfter) {
+                            StockLog::query()->create([
+                                'product_id' => $product->id,
+                                'user_id' => $userId,
+                                'change_type' => 'OPNAME',
+                                'qty_before' => $qtyBefore,
+                                'qty_change' => $qtyAfter - $qtyBefore,
+                                'qty_after' => $qtyAfter,
+                                'note' => 'Penyesuaian stok melalui sinkronisasi Excel',
+                            ]);
+                        }
                     }
                 }
+
+                return [
+                    'created' => $created,
+                    'updated' => $updated,
+                    'unchanged' => $unchanged,
+                    'total' => count($rows),
+                ];
+            }, 3);
+        } catch (QueryException $e) {
+            if ($this->isIntegrityConstraintViolation($e)) {
+                throw ValidationException::withMessages([
+                    'rows' => ['Terjadi konflik data unik atau referensi kategori saat impor bersamaan. Periksa kembali kode barang, barcode, dan kategori lalu coba lagi.'],
+                ]);
             }
 
-            return [
-                'created' => $created,
-                'updated' => $updated,
-                'unchanged' => $unchanged,
-                'total' => count($rows),
-            ];
-        });
+            throw $e;
+        }
 
         return response()->json([
             'message' => 'Sinkronisasi Excel berhasil diterapkan ke inventaris website.',
@@ -267,7 +296,13 @@ class ProductController extends Controller
 
     public function lookup(Request $request): JsonResponse|ProductResource
     {
-        $code = trim((string) $request->query('code', $request->query('barcode', $request->query('kode_barang', ''))));
+        $validated = $request->validate([
+            'code' => ['nullable', 'string', 'max:50'],
+            'barcode' => ['nullable', 'string', 'max:50'],
+            'kode_barang' => ['nullable', 'string', 'max:50'],
+        ]);
+
+        $code = trim((string) ($validated['code'] ?? $validated['barcode'] ?? $validated['kode_barang'] ?? ''));
 
         if ($code === '') {
             return response()->json([
@@ -275,7 +310,7 @@ class ProductController extends Controller
             ], 422);
         }
 
-        $paddedCode = strlen($code) < 8 ? str_pad($code, 8, '0', STR_PAD_LEFT) : $code;
+        $paddedCode = ctype_digit($code) && strlen($code) < 8 ? str_pad($code, 8, '0', STR_PAD_LEFT) : $code;
 
         $product = Product::query()
             ->with('category')
@@ -296,7 +331,7 @@ class ProductController extends Controller
     public function store(StoreProductRequest $request): JsonResponse
     {
         $validated = $request->validated();
-        $userId = $request->user('sanctum')?->id;
+        $userId = $request->user()->id;
 
         $product = DB::transaction(function () use ($validated, $userId): Product {
             $product = Product::query()->create([
@@ -362,5 +397,17 @@ class ProductController extends Controller
             'message' => 'Produk berhasil dinonaktifkan.',
             'data' => new ProductResource($product->fresh()->load('category')),
         ]);
+    }
+
+    private function escapeLike(string $value): string
+    {
+        return str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $value);
+    }
+
+    private function isIntegrityConstraintViolation(QueryException $exception): bool
+    {
+        $sqlState = (string) ($exception->errorInfo[0] ?? $exception->getCode());
+
+        return $sqlState === '23000' || $sqlState === '23505' || $sqlState === '23503';
     }
 }

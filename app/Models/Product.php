@@ -11,6 +11,12 @@ class Product extends Model
 {
     use HasFactory;
 
+    public const int MAX_INT_VALUE = 2147483647;
+
+    public const int MIN_SIGNED_INT_VALUE = -2147483648;
+
+    public const int MAX_DESCRIPTION_LENGTH = 65535;
+
     /**
      * @var list<string>
      */

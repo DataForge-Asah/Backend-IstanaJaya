@@ -14,11 +14,15 @@ class AuthController extends Controller
 {
     public function register(Request $request): JsonResponse
     {
+        if ($request->user()?->role !== 'owner' || ! $request->user()?->is_active) {
+            abort(403, 'Hanya pemilik toko aktif yang dapat mendaftarkan akun baru.');
+        }
+
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'username' => ['nullable', 'string', 'max:50', 'unique:users,username'],
             'email' => ['required', 'string', 'email', 'max:255', 'unique:users,email'],
-            'password' => ['required', 'string', 'min:8', 'confirmed'],
+            'password' => ['required', 'string', 'min:8', 'max:72', 'confirmed'],
             'role' => ['sometimes', 'string', Rule::in(['owner', 'staff'])],
         ]);
 
@@ -46,8 +50,8 @@ class AuthController extends Controller
     public function login(Request $request): JsonResponse
     {
         $validated = $request->validate([
-            'login' => ['required', 'string'],
-            'password' => ['required', 'string'],
+            'login' => ['required', 'string', 'max:255'],
+            'password' => ['required', 'string', 'max:72'],
         ]);
 
         $loginField = filter_var($validated['login'], FILTER_VALIDATE_EMAIL) ? 'email' : 'username';
@@ -86,9 +90,11 @@ class AuthController extends Controller
             'name' => ['required', 'string', 'max:255'],
             'username' => ['required', 'string', 'max:50', Rule::unique('users', 'username')->ignore($user->id)],
             'email' => ['required', 'string', 'email', 'max:255', Rule::unique('users', 'email')->ignore($user->id)],
-            'current_password' => ['nullable', 'required_with:password', 'string'],
-            'password' => ['nullable', 'string', 'min:8', 'confirmed'],
+            'current_password' => ['nullable', 'required_with:password', 'string', 'max:72'],
+            'password' => ['nullable', 'string', 'min:8', 'max:72', 'confirmed'],
         ]);
+
+        $passwordChanged = false;
 
         if (! empty($validated['password'])) {
             if (! Hash::check((string) ($validated['current_password'] ?? ''), $user->password)) {
@@ -101,6 +107,7 @@ class AuthController extends Controller
             }
 
             $user->password = $validated['password']; // otomatis di-hash oleh cast 'password' => 'hashed'
+            $passwordChanged = true;
         }
 
         $user->name = $validated['name'];
@@ -108,8 +115,14 @@ class AuthController extends Controller
         $user->email = $validated['email'];
         $user->save();
 
+        if ($passwordChanged) {
+            $user->tokens()->delete();
+        }
+
         return response()->json([
-            'message' => 'Profil berhasil diperbarui.',
+            'message' => $passwordChanged
+                ? 'Profil dan password berhasil diperbarui. Silakan login kembali.'
+                : 'Profil berhasil diperbarui.',
             'data' => [
                 'user' => new UserResource($user->fresh()),
             ],
@@ -123,10 +136,27 @@ class AuthController extends Controller
 
     public function logout(Request $request): JsonResponse
     {
+        if ($request->boolean('all')) {
+            $request->user()?->tokens()->delete();
+
+            return response()->json([
+                'message' => 'Semua sesi berhasil dihentikan.',
+            ]);
+        }
+
         $request->user()?->currentAccessToken()?->delete();
 
         return response()->json([
             'message' => 'Logout berhasil.',
+        ]);
+    }
+
+    public function logoutAll(Request $request): JsonResponse
+    {
+        $request->user()?->tokens()->delete();
+
+        return response()->json([
+            'message' => 'Semua sesi berhasil dihentikan.',
         ]);
     }
 }

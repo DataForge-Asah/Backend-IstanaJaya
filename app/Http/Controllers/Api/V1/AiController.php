@@ -28,7 +28,7 @@ class AiController extends Controller
                 productId: isset($validated['product_id']) ? (int) $validated['product_id'] : null,
             );
         } catch (RuntimeException $e) {
-            $status = in_array($e->getCode(), [502, 503], true) ? $e->getCode() : 503;
+            $status = in_array($e->getCode(), [422, 502, 503], true) ? $e->getCode() : 503;
 
             return response()->json([
                 'message' => $e->getMessage(),
@@ -58,7 +58,7 @@ class AiController extends Controller
                 applyToProduct: (bool) ($validated['apply_to_product'] ?? false),
             );
         } catch (RuntimeException $e) {
-            $status = in_array($e->getCode(), [502, 503], true) ? $e->getCode() : 503;
+            $status = in_array($e->getCode(), [422, 502, 503], true) ? $e->getCode() : 503;
 
             return response()->json([
                 'message' => $e->getMessage(),

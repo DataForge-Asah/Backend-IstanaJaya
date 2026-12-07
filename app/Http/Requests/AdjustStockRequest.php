@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests;
 
+use App\Models\Product;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
@@ -9,13 +10,13 @@ class AdjustStockRequest extends FormRequest
 {
     public function authorize(): bool
     {
-        return true;
+        return (bool) ($this->user()?->is_active ?? false);
     }
 
     protected function prepareForValidation(): void
     {
-        if ($this->has('change_type')) {
-            $this->merge(['change_type' => strtoupper(trim((string) $this->input('change_type')))]);
+        if ($this->has('change_type') && is_string($this->input('change_type'))) {
+            $this->merge(['change_type' => strtoupper(trim($this->input('change_type')))]);
         }
     }
 
@@ -28,7 +29,7 @@ class AdjustStockRequest extends FormRequest
 
         return [
             'change_type' => ['required', 'string', Rule::in(['IN', 'OUT', 'OPNAME'])],
-            'amount' => ['required', 'integer', "min:{$minAmount}"],
+            'amount' => ['required', 'integer', "min:{$minAmount}", 'max:'.Product::MAX_INT_VALUE],
             'note' => ['nullable', 'string', 'max:1000'],
         ];
     }

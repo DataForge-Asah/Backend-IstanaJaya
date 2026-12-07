@@ -8,6 +8,7 @@ use App\Models\Product;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
 
 class AiIntegrationService
@@ -24,14 +25,17 @@ class AiIntegrationService
             '/'
         );
 
-        $timeout = max(
-            5,
-            (int) config('services.ai_service.timeout', 120)
+        $timeout = min(
+            120,
+            max(
+                5,
+                (int) config('services.ai_service.timeout', 120)
+            )
         );
 
         if ($baseUrl === '') {
             throw new RuntimeException(
-                'URL AI Service belum dikonfigurasi.',
+                'Layanan AI belum dikonfigurasi.',
                 503
             );
         }
@@ -52,34 +56,32 @@ class AiIntegrationService
     private function extendExecutionTime(int $httpTimeout): void
     {
         if (function_exists('set_time_limit')) {
-            set_time_limit(max(180, $httpTimeout + 30));
+            set_time_limit(min(180, $httpTimeout + 30));
         }
     }
 
     /**
-     * Handle unsuccessful FastAPI responses.
+     * Handle unsuccessful upstream AI responses safely without leaking internals.
      */
-    private function handleAiResponseError(Response $response): never
+    private function handleAiResponseError(Response $response, string $operation): never
     {
         $status = $response->status();
         $detail = $response->json('detail');
 
-        $message = 'Layanan AI mengembalikan error (HTTP '.$status.').';
-
-        if (is_string($detail) && $detail !== '') {
-            $message .= ' '.$detail;
-        } elseif (is_array($detail)) {
-            $message .= ' '.json_encode(
-                $detail,
-                JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
-            );
-        }
+        Log::error('Upstream AI service returned an error response.', [
+            'operation' => $operation,
+            'status' => $status,
+            'detail' => $detail,
+        ]);
 
         $exceptionCode = in_array($status, [429, 503, 504], true)
             ? 503
             : 502;
 
-        throw new RuntimeException($message, $exceptionCode);
+        throw new RuntimeException(
+            'Terjadi kesalahan saat memproses permintaan pada layanan AI. Silakan coba lagi nanti.',
+            $exceptionCode
+        );
     }
 
     /**
@@ -119,34 +121,38 @@ class AiIntegrationService
                     ]
                 );
         } catch (ConnectionException $e) {
+            Log::error('Failed to connect to upstream AI service.', [
+                'operation' => 'classify',
+                'error' => $e->getMessage(),
+            ]);
+
             throw new RuntimeException(
-                'Layanan AI FastAPI tidak dapat dihubungi. '
-                .'Pastikan server AI berjalan pada port 8001.',
+                'Layanan AI sedang tidak dapat dihubungi. Silakan coba lagi beberapa saat lagi.',
                 503,
                 $e
             );
         }
 
         if ($response->failed()) {
-            $this->handleAiResponseError($response);
+            $this->handleAiResponseError($response, 'classify');
         }
 
         $data = $response->json();
 
-        if (!is_array($data)) {
+        if (! is_array($data)) {
             throw new RuntimeException(
                 'Respons klasifikasi AI tidak valid.',
                 502
             );
         }
 
-        $predictedCategory = trim((string) (
+        $predictedCategory = mb_substr(trim((string) (
             $data['predicted_category']
             ?? $data['category']
             ?? $data['kategori']
             ?? $data['label']
             ?? ''
-        ));
+        )), 0, Product::MAX_DESCRIPTION_LENGTH);
 
         if ($predictedCategory === '') {
             throw new RuntimeException(
@@ -160,11 +166,11 @@ class AiIntegrationService
             ?? null;
 
         $confidenceScore = $confidenceRaw !== null
-            ? round((float) $confidenceRaw, 4)
+            ? round(min(1.0, max(0.0, (float) $confidenceRaw)), 4)
             : null;
 
         $modelName = isset($data['model_name']) || isset($data['model'])
-            ? (string) ($data['model_name'] ?? $data['model'])
+            ? mb_substr((string) ($data['model_name'] ?? $data['model']), 0, 100)
             : null;
 
         // Match prediction with Laravel category database.
@@ -201,8 +207,7 @@ class AiIntegrationService
     /**
      * Generate product description using Nadia's Gemini AI.
      *
-     * @param array<string, mixed> $payload
-     *
+     * @param  array<string, mixed>  $payload
      * @return array{
      *     deskripsi: string,
      *     model_name: string|null,
@@ -220,25 +225,49 @@ class AiIntegrationService
         // PHP must not stop this request before the HTTP timeout expires.
         $this->extendExecutionTime($config['timeout']);
 
-        $namaBarang = trim((string) ($payload['nama_barang'] ?? ''));
+        if ($applyToProduct) {
+            if ($productId === null) {
+                throw new RuntimeException(
+                    'product_id wajib diisi jika apply_to_product bernilai true.',
+                    422
+                );
+            }
 
-        if ($namaBarang === '') {
-            throw new RuntimeException(
-                'Nama barang tidak boleh kosong.',
-                422
-            );
+            /** @var Product $targetProduct */
+            $targetProduct = Product::query()
+                ->with('category')
+                ->findOrFail($productId);
+
+            $namaBarang = trim($targetProduct->nama_barang);
+
+            // Bangun prompt sepenuhnya dari atribut produk asli di database untuk mencegah confused-deputy prompt injection.
+            $requestBody = array_filter([
+                'nama_barang' => $namaBarang,
+                'kategori' => $targetProduct->category?->name,
+                'harga' => $targetProduct->harga,
+                'satuan' => $targetProduct->satuan,
+            ], static fn ($value) => $value !== null && $value !== '');
+        } else {
+            $namaBarang = trim((string) ($payload['nama_barang'] ?? ''));
+
+            if ($namaBarang === '') {
+                throw new RuntimeException(
+                    'Nama barang tidak boleh kosong.',
+                    422
+                );
+            }
+
+            // Prepare product information for preview generation (does not mutate DB).
+            // Keep numeric zero values such as harga = 0.
+            $requestBody = array_filter([
+                'nama_barang' => $namaBarang,
+                'kategori' => $payload['kategori'] ?? null,
+                'harga' => $payload['harga'] ?? null,
+                'satuan' => $payload['satuan'] ?? null,
+                'merek' => $payload['merek'] ?? null,
+                'tipe' => $payload['tipe'] ?? null,
+            ], static fn ($value) => $value !== null && $value !== '');
         }
-
-        // Prepare product information for FastAPI / Gemini.
-        // Keep numeric zero values such as harga = 0.
-        $requestBody = array_filter([
-            'nama_barang' => $namaBarang,
-            'kategori' => $payload['kategori'] ?? null,
-            'harga' => $payload['harga'] ?? null,
-            'satuan' => $payload['satuan'] ?? null,
-            'merek' => $payload['merek'] ?? null,
-            'tipe' => $payload['tipe'] ?? null,
-        ], static fn ($value) => $value !== null && $value !== '');
 
         try {
             $response = Http::connectTimeout(10)
@@ -249,44 +278,47 @@ class AiIntegrationService
                     $requestBody
                 );
         } catch (ConnectionException $e) {
+            Log::error('Failed to connect to upstream AI service.', [
+                'operation' => 'generate-description',
+                'error' => $e->getMessage(),
+            ]);
+
             throw new RuntimeException(
-                'Layanan AI FastAPI tidak dapat dihubungi atau waktu '
-                .'tunggu koneksi terlampaui. Pastikan server AI berjalan '
-                .'pada port 8001.',
+                'Layanan AI sedang tidak dapat dihubungi atau waktu tunggu terlampaui. Silakan coba lagi nanti.',
                 503,
                 $e
             );
         }
 
         if ($response->failed()) {
-            $this->handleAiResponseError($response);
+            $this->handleAiResponseError($response, 'generate-description');
         }
 
         $data = $response->json();
 
-        if (!is_array($data)) {
+        if (! is_array($data)) {
             throw new RuntimeException(
                 'Respons Generative AI tidak valid.',
                 502
             );
         }
 
-        $description = trim((string) (
+        $description = mb_substr(trim((string) (
             $data['deskripsi']
             ?? $data['description']
             ?? $data['output_result']
             ?? ''
-        ));
+        )), 0, Product::MAX_DESCRIPTION_LENGTH);
 
         if ($description === '') {
             throw new RuntimeException(
-                'Respons Gemini tidak berisi teks deskripsi.',
+                'Respons AI tidak berisi teks deskripsi.',
                 502
             );
         }
 
         $modelName = isset($data['model_name']) || isset($data['model'])
-            ? (string) ($data['model_name'] ?? $data['model'])
+            ? mb_substr((string) ($data['model_name'] ?? $data['model']), 0, 100)
             : null;
 
         // Record generated description in AI logs.
@@ -299,7 +331,7 @@ class AiIntegrationService
             'model_name' => $modelName,
         ]);
 
-        // Apply generated description to an existing product if requested.
+        // Apply generated description to the authoritative product record if requested.
         $applied = false;
 
         if ($applyToProduct && $productId !== null) {

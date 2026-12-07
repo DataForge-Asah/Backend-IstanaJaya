@@ -29,7 +29,12 @@ class StockLogResource extends JsonResource
                 'nama_barang' => $this->product->nama_barang,
                 'satuan' => $this->product->satuan,
             ]),
-            'user' => new UserResource($this->whenLoaded('user')),
+            'user' => $this->whenLoaded('user', fn () => $this->user ? [
+                'id' => $this->user->id,
+                'name' => $this->user->name,
+                'username' => $this->user->username,
+                'role' => $this->user->role,
+            ] : null),
             'created_at' => $this->created_at?->toISOString(),
             'updated_at' => $this->updated_at?->toISOString(),
         ];

@@ -15,20 +15,42 @@ class CategoryController extends Controller
 {
     public function index(Request $request): AnonymousResourceCollection
     {
+        $validated = $request->validate([
+            'search' => ['nullable', 'string', 'max:100'],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
+        ]);
+
         $query = Category::query()
             ->withCount(['products' => fn ($q) => $q->where('is_active', true)])
             ->withSum(['products' => fn ($q) => $q->where('is_active', true)], 'qty');
 
-        if ($search = trim((string) $request->query('search', ''))) {
-            $query->where(function ($q) use ($search): void {
-                $q->where('name', 'like', "%{$search}%")
-                    ->orWhere('code', 'like', "%{$search}%");
+        if (($search = trim((string) ($validated['search'] ?? ''))) !== '') {
+            $escaped = $this->escapeLike($search);
+            $pattern = "%{$escaped}%";
+            $query->where(function ($q) use ($pattern): void {
+                $q->whereRaw("name LIKE ? ESCAPE '!'", [$pattern])
+                    ->orWhereRaw("code LIKE ? ESCAPE '!'", [$pattern]);
             });
         }
 
-        $categories = $query->orderBy('name')->get();
+        $query->orderBy('name');
+
+        if (isset($validated['per_page'])) {
+            $categories = $query
+                ->paginate((int) $validated['per_page'])
+                ->withQueryString();
+
+            return CategoryResource::collection($categories);
+        }
+
+        $categories = $query->limit(200)->get();
 
         return CategoryResource::collection($categories);
+    }
+
+    private function escapeLike(string $value): string
+    {
+        return str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $value);
     }
 
     public function store(StoreCategoryRequest $request): JsonResponse

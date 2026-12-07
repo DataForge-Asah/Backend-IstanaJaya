@@ -8,11 +8,24 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
+use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
 class InventoryApiTest extends TestCase
 {
     use RefreshDatabase;
+
+    private function createActiveUser(string $role = 'owner', array $overrides = []): User
+    {
+        return User::query()->create(array_merge([
+            'name' => $role === 'owner' ? 'Pemilik Toko' : 'Staf Gudang',
+            'username' => $role.'_'.uniqid(),
+            'email' => $role.'_'.uniqid().'@istanajaya.test',
+            'password' => 'password123',
+            'role' => $role,
+            'is_active' => true,
+        ], $overrides));
+    }
 
     public function test_health_and_cors_headers_for_vite(): void
     {
@@ -21,11 +34,14 @@ class InventoryApiTest extends TestCase
 
         $response->assertOk()
             ->assertJsonPath('status', 'ok')
+            ->assertJsonMissingPath('app')
             ->assertHeader('Access-Control-Allow-Origin', 'http://localhost:5173');
     }
 
     public function test_categories_crud_and_delete_protection(): void
     {
+        Sanctum::actingAs($this->createActiveUser('staff'));
+
         $create = $this->postJson('/api/v1/categories', [
             'code' => 'bl',
             'name' => 'Bola Lampu',
@@ -61,6 +77,8 @@ class InventoryApiTest extends TestCase
 
     public function test_products_crud_search_lookup_and_computed_stock_status(): void
     {
+        Sanctum::actingAs($this->createActiveUser('staff'));
+
         $category = Category::query()->create(['code' => 'BL', 'name' => 'Bola Lampu']);
 
         $store = $this->postJson('/api/v1/products', [
@@ -110,6 +128,9 @@ class InventoryApiTest extends TestCase
 
     public function test_stock_adjustments_follow_business_rules(): void
     {
+        $staff = $this->createActiveUser('staff');
+        Sanctum::actingAs($staff);
+
         $category = Category::query()->create(['code' => 'CA', 'name' => 'Cat']);
         $product = Product::query()->create([
             'kode_barang' => '00002001',
@@ -132,7 +153,9 @@ class InventoryApiTest extends TestCase
             ->assertJsonPath('data.product.stock_status', 'AMAN')
             ->assertJsonPath('data.stock_log.qty_before', 10)
             ->assertJsonPath('data.stock_log.qty_change', 5)
-            ->assertJsonPath('data.stock_log.qty_after', 15);
+            ->assertJsonPath('data.stock_log.qty_after', 15)
+            ->assertJsonPath('data.stock_log.user_id', $staff->id)
+            ->assertJsonMissingPath('data.stock_log.user.email');
 
         // OUT > qty_before -> HTTP 422
         $this->postJson("/api/v1/products/{$product->id}/stock", [
@@ -172,24 +195,18 @@ class InventoryApiTest extends TestCase
             ->assertJsonCount(1, 'data');
     }
 
-
     public function test_excel_import_upserts_products_and_records_stock_adjustments(): void
     {
-        $category = Category::query()->create([
+        Category::query()->create([
             'code' => 'BL',
             'name' => 'Bola Lampu',
         ]);
 
-        $register = $this->postJson('/api/v1/auth/register', [
-            'name' => 'Owner Excel',
+        $owner = $this->createActiveUser('owner', [
             'username' => 'ownerexcel',
             'email' => 'ownerexcel@istanajaya.test',
-            'password' => 'password123',
-            'password_confirmation' => 'password123',
-            'role' => 'owner',
-        ])->assertCreated();
-
-        $token = $register->json('data.token');
+        ]);
+        $token = $owner->createToken('react-vite-client')->plainTextToken;
 
         $this->withToken($token)
             ->postJson('/api/v1/products/import', [
@@ -267,6 +284,8 @@ class InventoryApiTest extends TestCase
 
     public function test_dashboard_summary_aggregates_inventory_metrics(): void
     {
+        Sanctum::actingAs($this->createActiveUser('staff'));
+
         $cat = Category::query()->create(['code' => 'PP', 'name' => 'Pipa']);
 
         Product::query()->create([
@@ -311,6 +330,8 @@ class InventoryApiTest extends TestCase
 
     public function test_ai_classify_generate_description_and_offline_handling(): void
     {
+        Sanctum::actingAs($this->createActiveUser('staff'));
+
         $cat = Category::query()->create(['code' => 'BL', 'name' => 'Bola Lampu']);
         $product = Product::query()->create([
             'kode_barang' => '00004001',
@@ -341,8 +362,6 @@ class InventoryApiTest extends TestCase
             ->assertJsonPath('data.confidence_score', 0.9625);
 
         $this->postJson('/api/v1/ai/generate-description', [
-            'nama_barang' => 'LAMPU LED PHILIPS 12W',
-            'kategori' => 'Bola Lampu',
             'product_id' => $product->id,
             'apply_to_product' => true,
         ])->assertOk()
@@ -357,7 +376,7 @@ class InventoryApiTest extends TestCase
             ->assertOk()
             ->assertJsonCount(2, 'data');
 
-        // Offline AI service returns 503 gracefully
+        // Offline AI service returns 503 gracefully with generic message
         Http::fake(fn () => throw new ConnectionException('Connection refused'));
 
         $this->postJson('/api/v1/ai/classify', [
@@ -367,17 +386,23 @@ class InventoryApiTest extends TestCase
 
     public function test_auth_flow_and_stock_log_user_attribution(): void
     {
-        $register = $this->postJson('/api/v1/auth/register', [
-            'name' => 'Nauval Owner',
+        $owner = $this->createActiveUser('owner', [
+            'username' => 'rootowner',
+            'email' => 'rootowner@istanajaya.test',
+        ]);
+        $ownerToken = $owner->createToken('react-vite-client')->plainTextToken;
+
+        $register = $this->withToken($ownerToken)->postJson('/api/v1/auth/register', [
+            'name' => 'Nauval Staff',
             'username' => 'nauval',
             'email' => 'nauval@istanajaya.test',
             'password' => 'password123',
             'password_confirmation' => 'password123',
-            'role' => 'owner',
+            'role' => 'staff',
         ]);
 
         $register->assertCreated()
-            ->assertJsonPath('data.user.role', 'owner');
+            ->assertJsonPath('data.user.role', 'staff');
 
         $login = $this->postJson('/api/v1/auth/login', [
             'login' => 'nauval',
@@ -387,6 +412,8 @@ class InventoryApiTest extends TestCase
         $login->assertOk();
         $token = $login->json('data.token');
         $userId = User::query()->where('username', 'nauval')->value('id');
+
+        $this->app['auth']->forgetGuards();
 
         $this->withToken($token)
             ->getJson('/api/v1/auth/me')
