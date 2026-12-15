@@ -5,6 +5,7 @@ use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\CategoryController;
 use App\Http\Controllers\Api\V1\DashboardController;
 use App\Http\Controllers\Api\V1\ProductController;
+use App\Http\Controllers\Api\V1\ReceiptController;
 use App\Http\Controllers\Api\V1\StockController;
 use Illuminate\Support\Facades\Route;
 
@@ -48,10 +49,15 @@ Route::prefix('v1')->group(function (): void {
         Route::get('/products/{product}/stock-logs', [StockController::class, 'productLogs']);
         Route::get('/stock-logs', [StockController::class, 'index']);
 
+        // Scan Faktur -> Cek Duplikasi & Terima Stok Massal
+        Route::get('/receipts/exists', [ReceiptController::class, 'exists']);
+        Route::middleware('owner')->post('/stock/receive', [ReceiptController::class, 'receive']);
+
         // Integrasi Layanan AI (FastAPI ML & Gen AI)
         Route::prefix('ai')->group(function (): void {
             Route::middleware('throttle:ai')->post('/classify', [AiController::class, 'classify']);
             Route::middleware('throttle:ai')->post('/generate-description', [AiController::class, 'generateDescription']);
+            Route::middleware('throttle:ai')->post('/extract-receipt', [AiController::class, 'extractReceipt']);
             Route::get('/logs', [AiController::class, 'logs']);
         });
     });

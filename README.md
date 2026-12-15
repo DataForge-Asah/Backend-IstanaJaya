@@ -1,21 +1,27 @@
 # Backend-IstanaJaya — Dokumentasi API, Database, & Panduan Setup
 
-Backend REST API untuk proyek Capstone **Asah 2026 (Tim A26-CS182 — DataForge)**:  
+## 1. Deskripsi Singkat Proyek & Tautan Model ML
+
+**Backend-IstanaJaya** adalah Backend REST API berbasis **Laravel 13 + Sanctum** untuk proyek Capstone **Asah 2026 (Tim A26-CS182 — DataForge)**:  
 **Digitalisasi Pencatatan dan Pemantauan Stok Barang pada Toko Istana Jaya Elektronik**.
 
-Dokumen ini menjadi acuan utama (*single source of truth*) untuk struktur database, relasi antar tabel, aturan bisnis stok, proses seeding (`UserSeeder`, `CategorySeeder`, `ProductSeeder`), panduan setup database **MariaDB/MySQL** maupun **SQLite**, cara menjalankan server bersama Frontend & AI Service, serta spesifikasi lengkap 24 endpoint REST API di **Laravel 13**.
+Dokumen ini menjadi acuan utama (*single source of truth*) untuk setup environment & database (**MariaDB/MySQL** maupun **SQLite**), cara menjalankan aplikasi bersama Frontend & AI Service, struktur database (6 tabel utama), aturan bisnis stok, proses seeding (`UserSeeder`, `CategorySeeder`, `ProductSeeder`), serta spesifikasi lengkap **29 endpoint REST API**.
 
----
-
-## 1. Tech Stack & Prasyarat
-
+### Tech Stack & Prasyarat
 - **PHP:** `^8.3` (disarankan PHP 8.3 / 8.4 dengan ekstensi `pdo_mysql`, `pdo_sqlite`, `mbstring`, `openssl`, `tokenizer`, `xml`)
 - **Framework:** Laravel 13 + Laravel Sanctum `^4.0` (API-Only / Decoupled, prefix `/api/v1/...`)
 - **Database:** MariaDB / MySQL (`utf8mb4` / `utf8mb4_unicode_ci`) — *disarankan untuk integrasi & production*, atau SQLite untuk pengujian cepat lokal
 - **Integrasi Eksternal:**
   - Frontend React + Vite (`Istana_Jaya_Inventory_Frontend_React`, port `5173`)
-  - Unified AI Service FastAPI (`IstanaJaya_AI_Integration`, port `8001` — Klasifikasi ML 7 Kategori & Deskripsi Generative AI Gemini)
+  - Unified AI Service FastAPI (`IstanaJaya_AI_Integration`, port `8001` — Klasifikasi ML 7 Kategori, Deskripsi Gemini, & Ekstraksi Struk/Faktur Gemini Vision)
 - **Sumber Dataset Awal:** `database/data/inventaris_clean.csv` dari tim Data Science (**158 produk unik, 7 kategori**)
+
+### Tautan Model ML (Digunakan via Layanan AI)
+Backend ini terhubung ke layanan AI [`IstanaJaya-AI-Integration`](https://github.com/DataForge-Asah/IstanaJaya-AI-Integration) melalui `AI_SERVICE_URL` (default `http://127.0.0.1:8001`):
+- **Tautan Unduh Model ML 7 Kategori (`joblib`):**  
+  `https://github.com/DataForge-Asah/IstanaJaya-AI-Integration/raw/main/model_kategori_barang.joblib`
+- **Halaman Model & Dokumentasi Cara Load:**  
+  [`DataForge-Asah/IstanaJaya-AI-Integration`](https://github.com/DataForge-Asah/IstanaJaya-AI-Integration/blob/main/README.md) (`joblib.load("model_kategori_barang.joblib")` dengan `from preprocessing import bersihkan_teks`).
 
 ---
 
@@ -420,11 +426,11 @@ Lalu buka `http://localhost:5173` di browser dan login dengan akun default dari 
 
 ---
 
-## 8. Spesifikasi REST API (`/api/v1/...` — 24 Routes)
+## 8. Spesifikasi REST API (`/api/v1/...` — 29 Routes)
 
 - **Base URL Lokal:** `http://127.0.0.1:8000/api/v1`
 - **Format:** JSON (`Accept: application/json`, `Content-Type: application/json`)
-- **Autentikasi:** Endpoint `/auth/me`, `/auth/logout`, dan `/products/import` (wajib role `owner` aktif) dilindungi middleware `auth:sanctum` (`Authorization: Bearer <token>`). Pada endpoint mutasi stok (`POST /products/{id}/stock`) dan tambah produk, jika Bearer Token dikirim, `user_id` otomatis dicatat di `stock_logs`.
+- **Autentikasi & Keamanan:** Seluruh endpoint operasional wajib menyertakan `Authorization: Bearer <token>` (`auth:sanctum` + user aktif), kecuali `/health` dan `/auth/login`. Endpoint sensitif (`/products/import`, `/stock/receive`, `/auth/register`) khusus role `owner`. Rate limiting aktif pada `/auth/login`, `/auth/register`, `/ai/*`, dan `/api/v1/*`.
 
 ### 8.1. Health & Dashboard
 | Method | Endpoint | Keterangan |
@@ -520,12 +526,19 @@ Respons: `{ "message": "...", "data": { "created": 0, "updated": 1, "unchanged":
 > - `OUT`: `amount >= 1`, ditolak dengan **HTTP `422`** jika `amount > qty` saat ini.
 > - `OPNAME`: `amount >= 0`, menyetel stok sesuai hitungan fisik dan otomatis mengubah `needs_stock_check = false`.
 
-### 8.5. Integrasi Layanan AI (`ai_logs` — FastAPI)
-| Method | Endpoint | Keterangan |
-| :--- | :--- | :--- |
-| `POST` | `/api/v1/ai/classify` | Klasifikasi kategori ML via `AI_SERVICE_URL/classify`, mencocokkan dengan `categories`, dan menyimpan log ke `ai_logs` |
-| `POST` | `/api/v1/ai/generate-description` | Generate deskripsi via `AI_SERVICE_URL/generate-description`, simpan ke `ai_logs`, dan opsional langsung update `products.deskripsi` jika `apply_to_product: true` |
-| `GET` | `/api/v1/ai/logs` | Riwayat log AI. Filter: `?product_id=`, `?ai_type=CLASSIFICATION\|GEN_AI_DESCRIPTION`, `?per_page=` |
+### 8.5. Scan Struk / Faktur & Terima Stok (`receipt_scans`)
+| Method | Endpoint | Auth | Keterangan |
+| :--- | :--- | :---: | :--- |
+| `GET` | `/api/v1/receipts/exists` | Bearer | Cek apakah kombinasi `supplier` + `invoice_number` pernah diproses (via hash SHA-256, tanpa menyimpan PII supplier) |
+| `POST` | `/api/v1/stock/receive` | Bearer (`owner`) | Kalkulasi & simpan stok massal dari hasil scan struk (`direction`: `IN` \| `OUT`, `doc_type`: `pembelian_supplier` \| `penjualan`, `force` opsional). Mengembalikan `409 DUPLICATE_RECEIPT` jika faktur ganda |
+
+### 8.6. Integrasi Layanan AI (`ai_logs` — FastAPI)
+| Method | Endpoint | Auth | Keterangan |
+| :--- | :--- | :---: | :--- |
+| `POST` | `/api/v1/ai/classify` | Bearer | Klasifikasi kategori ML via `AI_SERVICE_URL/classify`, mencocokkan dengan `categories`, dan menyimpan log ke `ai_logs` |
+| `POST` | `/api/v1/ai/generate-description` | Bearer | Generate deskripsi via `AI_SERVICE_URL/generate-description`, simpan ke `ai_logs`, dan opsional update `products.deskripsi` |
+| `POST` | `/api/v1/ai/extract-receipt` | Bearer | Ekstraksi gambar/teks struk/faktur via `AI_SERVICE_URL/extract-receipt` (otomatis deteksi `dalam_toko` → `OUT` atau `luar_toko` → `IN`) |
+| `GET` | `/api/v1/ai/logs` | Bearer | Riwayat log AI. Filter: `?product_id=`, `?ai_type=CLASSIFICATION\|GEN_AI_DESCRIPTION`, `?per_page=` |
 
 **Contoh Request `POST /api/v1/ai/classify`:**
 ```json
@@ -548,13 +561,15 @@ Respons: `{ "message": "...", "data": { "created": 0, "updated": 1, "unchanged":
 ```
 > Jika service FastAPI sedang tidak aktif atau timeout, API mengembalikan **HTTP `503 Service Unavailable`** dengan pesan JSON yang rapi.
 
-### 8.6. Autentikasi (`users` — Sanctum Bearer Token)
+### 8.7. Autentikasi (`users` — Sanctum Bearer Token)
 | Method | Endpoint | Auth | Keterangan |
 | :--- | :--- | :---: | :--- |
-| `POST` | `/api/v1/auth/register` | Publik | Daftar akun (`name`, `username`, `email`, `password`, `password_confirmation`, `role`: `owner`\|`staff`) |
+| `POST` | `/api/v1/auth/register` | Bearer (`owner`) | Daftar akun (`name`, `username`, `email`, `password`, `password_confirmation`, `role`: `owner`\|`staff`) |
 | `POST` | `/api/v1/auth/login` | Publik | Login dengan `login` (`email` atau `username`) dan `password` → mengembalikan Bearer `token` |
 | `GET` | `/api/v1/auth/me` | Bearer | Ambil profil user yang sedang login |
-| `POST` | `/api/v1/auth/logout` | Bearer | Revoke token aktif |
+| `PUT` | `/api/v1/auth/profile` | Bearer | Update profil (`name`, `username`, `email`) dan ganti password (otomatis revoke semua token saat password diganti) |
+| `POST` | `/api/v1/auth/logout` | Bearer | Revoke token aktif (atau semua token jika `?all=1`) |
+| `POST` | `/api/v1/auth/logout-all` | Bearer | Revoke seluruh token aktif milik user |
 
 ---
 
@@ -575,12 +590,12 @@ Konfigurasi CORS tersedia di `config/cors.php` (saat ini mengizinkan `http://loc
 
 ## 10. Pengujian (Automated Testing)
 
-Proyek dilengkapi **10 feature tests (92 assertions)** di `tests/Feature/InventoryApiTest.php` yang menggunakan SQLite in-memory (`phpunit.xml`) sehingga aman dijalankan tanpa menyentuh database MySQL/MariaDB lokal:
+Proyek dilengkapi **23 feature tests (244 assertions)** di `tests/Feature/InventoryApiTest.php` dan `tests/Feature/ReceiptApiTest.php` yang menggunakan SQLite in-memory (`phpunit.xml`) sehingga aman dijalankan tanpa menyentuh database MySQL/MariaDB lokal:
 
 ```bash
 # Jalankan seluruh test API
 php artisan test
 
-# Lihat seluruh daftar 24 route API
+# Lihat seluruh daftar 29 route API
 php artisan route:list --path=api
 ```

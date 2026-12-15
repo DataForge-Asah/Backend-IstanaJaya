@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\ClassifyProductRequest;
+use App\Http\Requests\ExtractReceiptRequest;
 use App\Http\Requests\GenerateDescriptionRequest;
 use App\Http\Resources\AiLogResource;
 use App\Http\Resources\CategoryResource;
@@ -73,6 +74,26 @@ class AiController extends Controller
                 'applied_to_product' => $result['applied_to_product'],
                 'ai_log' => new AiLogResource($result['ai_log']),
             ],
+        ]);
+    }
+
+    public function extractReceipt(ExtractReceiptRequest $request): JsonResponse
+    {
+        $validated = $request->validated();
+
+        try {
+            $result = $this->aiService->extractReceipt($validated);
+        } catch (RuntimeException $e) {
+            $status = in_array($e->getCode(), [422, 502, 503], true) ? $e->getCode() : 503;
+
+            return response()->json([
+                'message' => $e->getMessage(),
+            ], $status);
+        }
+
+        return response()->json([
+            'message' => 'Faktur berhasil diekstrak.',
+            'data' => $result,
         ]);
     }
 

@@ -351,4 +351,111 @@ class AiIntegrationService
             'ai_log' => $aiLog->load('product'),
         ];
     }
+
+    /**
+     * Extract structured supplier receipt / invoice items via FastAPI Gemini Vision.
+     *
+     * @param  array{image_base64?: string|null, mime?: string|null, text?: string|null}  $payload
+     * @return array{
+     *     doc_type: string,
+     *     supplier: string,
+     *     invoice_number: string,
+     *     date: string,
+     *     printed_total: float|int,
+     *     items: list<array<string, mixed>>,
+     *     model_name: string|null
+     * }
+     */
+    public function extractReceipt(array $payload): array
+    {
+        $config = $this->getAiConfiguration();
+        $this->extendExecutionTime($config['timeout']);
+
+        $imageBase64 = trim((string) ($payload['image_base64'] ?? ''));
+        $text = trim((string) ($payload['text'] ?? ''));
+
+        if ($imageBase64 === '' && $text === '') {
+            throw new RuntimeException(
+                'Foto faktur atau teks faktur wajib diisi.',
+                422
+            );
+        }
+
+        $categories = Category::query()
+            ->orderBy('name')
+            ->pluck('name')
+            ->all();
+
+        $requestBody = array_filter([
+            'image_base64' => $imageBase64 !== '' ? $imageBase64 : null,
+            'mime' => ! empty($payload['mime']) ? (string) $payload['mime'] : null,
+            'text' => $text !== '' ? $text : null,
+            'categories' => $categories !== [] ? $categories : null,
+        ], static fn ($value) => $value !== null);
+
+        try {
+            $response = Http::connectTimeout(10)
+                ->timeout($config['timeout'])
+                ->acceptJson()
+                ->post(
+                    $config['base_url'].'/extract-receipt',
+                    $requestBody
+                );
+        } catch (ConnectionException $e) {
+            Log::error('Failed to connect to upstream AI service.', [
+                'operation' => 'extract-receipt',
+                'error' => $e->getMessage(),
+            ]);
+
+            throw new RuntimeException(
+                'Layanan AI sedang tidak dapat dihubungi atau waktu tunggu terlampaui. Silakan coba lagi nanti.',
+                503,
+                $e
+            );
+        }
+
+        if ($response->failed()) {
+            $this->handleAiResponseError($response, 'extract-receipt');
+        }
+
+        $data = $response->json();
+
+        if (! is_array($data) || ! isset($data['items']) || ! is_array($data['items'])) {
+            throw new RuntimeException(
+                'Respons ekstraksi faktur AI tidak valid.',
+                502
+            );
+        }
+
+        $docType = (string) ($data['doc_type'] ?? 'tidak_jelas');
+        $receiptOrigin = (string) ($data['receipt_origin'] ?? match ($docType) {
+            'penjualan' => 'dalam_toko',
+            'pembelian_supplier' => 'luar_toko',
+            default => 'tidak_jelas',
+        });
+        $stockDirection = (string) ($data['stock_direction'] ?? match ($docType) {
+            'penjualan' => 'OUT',
+            'pembelian_supplier' => 'IN',
+            default => 'UNKNOWN',
+        });
+
+        $totalQty = $data['total_qty'] ?? array_reduce(
+            $data['items'],
+            static fn (float|int $carry, mixed $item): float|int => $carry + (is_array($item) ? (float) ($item['qty'] ?? 0) : 0),
+            0
+        );
+
+        return [
+            'doc_type' => $docType,
+            'receipt_origin' => $receiptOrigin,
+            'stock_direction' => $stockDirection,
+            'supplier' => (string) ($data['supplier'] ?? ''),
+            'invoice_number' => (string) ($data['invoice_number'] ?? ''),
+            'date' => (string) ($data['date'] ?? ''),
+            'printed_total' => $data['printed_total'] ?? 0,
+            'total_qty' => $totalQty,
+            'items' => $data['items'],
+            'model_name' => isset($data['model_name']) ? (string) $data['model_name'] : null,
+        ];
+    }
 }
