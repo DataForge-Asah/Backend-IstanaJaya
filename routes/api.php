@@ -48,6 +48,8 @@ Route::prefix('v1')->group(function (): void {
         Route::post('/products/{product}/stock', [StockController::class, 'adjust']);
         Route::get('/products/{product}/stock-logs', [StockController::class, 'productLogs']);
         Route::get('/stock-logs', [StockController::class, 'index']);
+        Route::middleware('owner')->put('/stock-logs/{stockLog}', [StockController::class, 'updateLog']);
+        Route::middleware('owner')->delete('/stock-logs/{stockLog}', [StockController::class, 'destroyLog']);
 
         // Scan Faktur -> Cek Duplikasi & Terima Stok Massal
         Route::get('/receipts/exists', [ReceiptController::class, 'exists']);

@@ -12,6 +12,8 @@ use App\Services\StockService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class StockController extends Controller
 {
@@ -84,5 +86,91 @@ class StockController extends Controller
             ->withQueryString();
 
         return StockLogResource::collection($logs);
+    }
+
+    public function updateLog(Request $request, StockLog $stockLog): JsonResponse
+    {
+        $validated = $request->validate([
+            'change_type' => ['sometimes', 'string', 'in:IN,OUT'],
+            'quantity' => ['sometimes', 'integer', 'min:1'],
+            'note' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $result = DB::transaction(function () use ($stockLog, $validated) {
+            /** @var StockLog $lockedLog */
+            $lockedLog = StockLog::query()->lockForUpdate()->findOrFail($stockLog->id);
+            $product = Product::query()->lockForUpdate()->find($lockedLog->product_id);
+
+            $newType = $validated['change_type'] ?? $lockedLog->change_type;
+            $newQty = isset($validated['quantity'])
+                ? (int) $validated['quantity']
+                : abs((int) $lockedLog->qty_change);
+
+            $oldSigned = (int) $lockedLog->qty_change;
+            $newSigned = $newType === 'OUT' ? -$newQty : ($newType === 'IN' ? $newQty : $oldSigned);
+            $delta = $newSigned - $oldSigned;
+
+            if ($product && $delta !== 0) {
+                $nextProductQty = (int) $product->qty + $delta;
+                if ($nextProductQty < 0) {
+                    throw ValidationException::withMessages([
+                        'quantity' => ['Perubahan ini membuat stok produk saat ini menjadi negatif.'],
+                    ]);
+                }
+                $product->qty = $nextProductQty;
+                $product->save();
+            }
+
+            $lockedLog->change_type = $newType;
+            $lockedLog->qty_change = $newSigned;
+            $lockedLog->qty_after = max(0, (int) $lockedLog->qty_before + $newSigned);
+            if (array_key_exists('note', $validated)) {
+                $lockedLog->note = $validated['note'];
+            }
+            $lockedLog->save();
+
+            return [
+                'stock_log' => $lockedLog->fresh(['product', 'user']),
+                'product' => $product?->fresh(['category']),
+            ];
+        });
+
+        return response()->json([
+            'message' => 'Riwayat stok berhasil diperbarui.',
+            'data' => [
+                'stock_log' => new StockLogResource($result['stock_log']),
+                'product' => $result['product'] ? new ProductResource($result['product']) : null,
+            ],
+        ]);
+    }
+
+    public function destroyLog(StockLog $stockLog): JsonResponse
+    {
+        $result = DB::transaction(function () use ($stockLog) {
+            /** @var StockLog $lockedLog */
+            $lockedLog = StockLog::query()->lockForUpdate()->findOrFail($stockLog->id);
+            $product = Product::query()->lockForUpdate()->find($lockedLog->product_id);
+
+            if ($product) {
+                $product->qty = max(0, (int) $product->qty - (int) $lockedLog->qty_change);
+                $product->save();
+            }
+
+            $deletedId = $lockedLog->id;
+            $lockedLog->delete();
+
+            return [
+                'deleted_id' => $deletedId,
+                'product' => $product?->fresh(['category']),
+            ];
+        });
+
+        return response()->json([
+            'message' => 'Riwayat stok berhasil dihapus.',
+            'data' => [
+                'deleted_id' => $result['deleted_id'],
+                'product' => $result['product'] ? new ProductResource($result['product']) : null,
+            ],
+        ]);
     }
 }
