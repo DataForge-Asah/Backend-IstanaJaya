@@ -42,6 +42,9 @@ Route::prefix('v1')->group(function (): void {
 
         // Katalog & Pencarian Produk
         Route::get('/products/lookup', [ProductController::class, 'lookup']);
+        Route::get('/backup', [ProductController::class, 'backupIndex']);
+        Route::middleware('owner')->post('/products/{id}/restore', [ProductController::class, 'restore']);
+        Route::middleware('owner')->delete('/products/{id}/force', [ProductController::class, 'forceDestroy']);
         Route::apiResource('products', ProductController::class);
 
         // Pergerakan & Riwayat Stok (IN / OUT / OPNAME)
@@ -50,6 +53,8 @@ Route::prefix('v1')->group(function (): void {
         Route::get('/stock-logs', [StockController::class, 'index']);
         Route::middleware('owner')->put('/stock-logs/{stockLog}', [StockController::class, 'updateLog']);
         Route::middleware('owner')->delete('/stock-logs/{stockLog}', [StockController::class, 'destroyLog']);
+        Route::middleware('owner')->post('/stock-logs/{id}/restore', [StockController::class, 'restoreLog']);
+        Route::middleware('owner')->delete('/stock-logs/{id}/force', [StockController::class, 'forceDestroyLog']);
 
         // Scan Faktur -> Cek Duplikasi & Terima Stok Massal
         Route::get('/receipts/exists', [ReceiptController::class, 'exists']);

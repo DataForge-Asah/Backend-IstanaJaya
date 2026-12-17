@@ -173,4 +173,49 @@ class StockController extends Controller
             ],
         ]);
     }
+
+    public function restoreLog(int $id): JsonResponse
+    {
+        $result = DB::transaction(function () use ($id) {
+            /** @var StockLog $lockedLog */
+            $lockedLog = StockLog::onlyTrashed()->lockForUpdate()->findOrFail($id);
+            $product = Product::withTrashed()->lockForUpdate()->find($lockedLog->product_id);
+
+            if ($product) {
+                $nextQty = (int) $product->qty + (int) $lockedLog->qty_change;
+                if ($nextQty < 0) {
+                    throw ValidationException::withMessages([
+                        'quantity' => ['Memulihkan riwayat ini akan membuat stok produk menjadi negatif.'],
+                    ]);
+                }
+                $product->qty = $nextQty;
+                $product->save();
+            }
+
+            $lockedLog->restore();
+
+            return [
+                'stock_log' => $lockedLog->fresh(['product', 'user']),
+                'product' => $product?->fresh(['category']),
+            ];
+        });
+
+        return response()->json([
+            'message' => 'Riwayat stok berhasil dipulihkan.',
+            'data' => [
+                'stock_log' => new StockLogResource($result['stock_log']),
+                'product' => $result['product'] ? new ProductResource($result['product']) : null,
+            ],
+        ]);
+    }
+
+    public function forceDestroyLog(int $id): JsonResponse
+    {
+        $log = StockLog::onlyTrashed()->findOrFail($id);
+        $log->forceDelete();
+
+        return response()->json([
+            'message' => 'Riwayat stok dihapus permanen.',
+        ]);
+    }
 }

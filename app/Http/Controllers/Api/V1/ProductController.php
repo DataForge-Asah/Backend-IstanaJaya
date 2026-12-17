@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\StoreProductRequest;
 use App\Http\Requests\UpdateProductRequest;
 use App\Http\Resources\ProductResource;
+use App\Http\Resources\StockLogResource;
 use App\Models\Category;
 use App\Models\Product;
 use App\Models\StockLog;
@@ -392,10 +393,69 @@ class ProductController extends Controller
     public function destroy(Product $product): JsonResponse
     {
         $product->update(['is_active' => false]);
+        $product->delete();
 
         return response()->json([
-            'message' => 'Produk berhasil dinonaktifkan.',
+            'message' => 'Produk dipindahkan ke Backup / Tempat Sampah.',
             'data' => new ProductResource($product->fresh()->load('category')),
+        ]);
+    }
+
+    public function backupIndex(): JsonResponse
+    {
+        $cutoff = now()->subDays(Product::TRASH_RETENTION_DAYS);
+        StockLog::onlyTrashed()->where('deleted_at', '<=', $cutoff)->forceDelete();
+        Product::onlyTrashed()->where('deleted_at', '<=', $cutoff)->forceDelete();
+
+        $trashedProducts = Product::onlyTrashed()
+            ->with('category')
+            ->latest('deleted_at')
+            ->limit(100)
+            ->get();
+
+        $trashedLogs = StockLog::onlyTrashed()
+            ->with([
+                'product' => fn ($q) => $q->withTrashed(),
+                'user',
+            ])
+            ->latest('deleted_at')
+            ->limit(100)
+            ->get();
+
+        return response()->json([
+            'data' => [
+                'retention_days' => Product::TRASH_RETENTION_DAYS,
+                'products' => $trashedProducts->map(fn (Product $p) => [
+                    ...(new ProductResource($p))->toArray(request()),
+                    'deleted_at' => $p->deleted_at?->toISOString(),
+                ]),
+                'stock_logs' => $trashedLogs->map(fn (StockLog $log) => [
+                    ...(new StockLogResource($log))->toArray(request()),
+                    'deleted_at' => $log->deleted_at?->toISOString(),
+                ]),
+            ],
+        ]);
+    }
+
+    public function restore(int $id): JsonResponse
+    {
+        $product = Product::onlyTrashed()->findOrFail($id);
+        $product->restore();
+        $product->update(['is_active' => true]);
+
+        return response()->json([
+            'message' => 'Produk berhasil dipulihkan.',
+            'data' => new ProductResource($product->fresh()->load('category')),
+        ]);
+    }
+
+    public function forceDestroy(int $id): JsonResponse
+    {
+        $product = Product::onlyTrashed()->findOrFail($id);
+        $product->forceDelete();
+
+        return response()->json([
+            'message' => 'Produk dihapus permanen.',
         ]);
     }
 

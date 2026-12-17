@@ -23,12 +23,12 @@ class StockLogResource extends JsonResource
             'qty_change' => $this->qty_change,
             'qty_after' => $this->qty_after,
             'note' => $this->note,
-            'product' => $this->whenLoaded('product', fn () => [
+            'product' => $this->whenLoaded('product', fn () => $this->product ? [
                 'id' => $this->product->id,
                 'kode_barang' => $this->product->kode_barang,
                 'nama_barang' => $this->product->nama_barang,
                 'satuan' => $this->product->satuan,
-            ]),
+            ] : null),
             'user' => $this->whenLoaded('user', fn () => $this->user ? [
                 'id' => $this->user->id,
                 'name' => $this->user->name,
