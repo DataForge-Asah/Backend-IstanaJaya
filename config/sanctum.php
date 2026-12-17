@@ -50,7 +50,7 @@ return [
     |
     */
 
-    'expiration' => (int) env('SANCTUM_EXPIRATION', 1440),
+    'expiration' => env('SANCTUM_EXPIRATION', 1440) !== null && env('SANCTUM_EXPIRATION', 1440) !== '' ? (int) env('SANCTUM_EXPIRATION', 1440) : null,
 
     /*
     |--------------------------------------------------------------------------
