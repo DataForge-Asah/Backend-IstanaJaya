@@ -426,13 +426,13 @@ class ProductController extends Controller
             'data' => [
                 'retention_days' => Product::TRASH_RETENTION_DAYS,
                 'products' => $trashedProducts->map(fn (Product $p) => [
-                    ...(new ProductResource($p))->toArray(request()),
+                    ...(new ProductResource($p))->resolve(request()),
                     'deleted_at' => $p->deleted_at?->toISOString(),
-                ]),
+                ])->values()->all(),
                 'stock_logs' => $trashedLogs->map(fn (StockLog $log) => [
-                    ...(new StockLogResource($log))->toArray(request()),
+                    ...(new StockLogResource($log))->resolve(request()),
                     'deleted_at' => $log->deleted_at?->toISOString(),
-                ]),
+                ])->values()->all(),
             ],
         ]);
     }
