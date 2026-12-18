@@ -599,3 +599,17 @@ php artisan test
 # Lihat seluruh daftar 29 route API
 php artisan route:list --path=api
 ```
+
+
+---
+
+## Deployment Produksi (AWS EC2 + TiDB Cloud)
+
+Backend berjalan 24/7 menggunakan `Dockerfile` (`php:8.4-apache` + `docker/start.sh`) di **AWS EC2** di balik reverse proxy **Caddy HTTPS** (`https://13.211.207.186.sslip.io`), terhubung ke **TiDB Cloud Serverless** (`MYSQL_ATTR_SSL_CA=/etc/ssl/certs/ca-certificates.crt`) dan container **AI Service** (`AI_SERVICE_URL=http://ai:8001`).
+
+### Environment Variables Produksi Utama
+- `APP_ENV=production`, `APP_DEBUG=false`, `LOG_CHANNEL=stderr`
+- `DB_CONNECTION=mysql`, `DB_PORT=4000`, `MYSQL_ATTR_SSL_CA=/etc/ssl/certs/ca-certificates.crt`
+- `CORS_ALLOWED_ORIGINS=https://istana-jaya-inventory.vercel.app`
+- `AI_SERVICE_URL=http://ai:8001`, `AI_SERVICE_TIMEOUT=120`
+- `RUN_SEED=false` *(set `true` hanya saat inisialisasi database pertama)*
