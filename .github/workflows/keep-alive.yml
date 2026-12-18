@@ -1,0 +1,32 @@
+name: Keep Backend & AI Alive
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Backend Health Endpoint
+        env:
+          BACKEND_HEALTH_URL: ${{ vars.BACKEND_HEALTH_URL }}
+        run: |
+          if [ -z "$BACKEND_HEALTH_URL" ]; then
+            echo "BACKEND_HEALTH_URL belum diatur di Repository Variables, dilewati."
+            exit 0
+          fi
+          echo "Pinging $BACKEND_HEALTH_URL ..."
+          curl -fsS --max-time 45 "$BACKEND_HEALTH_URL" && echo "" || echo "Backend ping gagal (mungkin sedang cold start)"
+
+      - name: Ping AI Health Endpoint
+        env:
+          AI_HEALTH_URL: ${{ vars.AI_HEALTH_URL }}
+        run: |
+          if [ -z "$AI_HEALTH_URL" ]; then
+            echo "AI_HEALTH_URL belum diatur di Repository Variables, dilewati."
+            exit 0
+          fi
+          echo "Pinging $AI_HEALTH_URL ..."
+          curl -fsS --max-time 45 "$AI_HEALTH_URL" && echo "" || echo "AI ping gagal (mungkin sedang cold start)"
