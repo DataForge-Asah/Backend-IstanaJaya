@@ -397,7 +397,7 @@ class ProductController extends Controller
 
         return response()->json([
             'message' => 'Produk dipindahkan ke Backup / Tempat Sampah.',
-            'data' => new ProductResource($product->fresh()->load('category')),
+            'data' => new ProductResource($product->load('category')),
         ]);
     }
 
@@ -445,7 +445,7 @@ class ProductController extends Controller
 
         return response()->json([
             'message' => 'Produk berhasil dipulihkan.',
-            'data' => new ProductResource($product->fresh()->load('category')),
+            'data' => new ProductResource($product->load('category')),
         ]);
     }
 
