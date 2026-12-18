@@ -31,6 +31,11 @@ RUN cp docker/vhost.conf /etc/apache2/vhost.conf.template \
         echo "post_max_size=25M"; \
         echo "max_execution_time=120"; \
         echo "memory_limit=256M"; \
+        echo "opcache.enable=1"; \
+        echo "opcache.memory_consumption=128"; \
+        echo "opcache.interned_strings_buffer=16"; \
+        echo "opcache.max_accelerated_files=10000"; \
+        echo "opcache.validate_timestamps=0"; \
     } > /usr/local/etc/php/conf.d/istana-jaya.ini
 
 EXPOSE 8080

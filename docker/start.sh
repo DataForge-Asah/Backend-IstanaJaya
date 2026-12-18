@@ -34,7 +34,8 @@ until php artisan migrate --force; do
     sleep 3
 done
 
-php artisan optimize:clear
+php artisan config:cache
+php artisan route:cache
 
 if [ "${RUN_SEED:-false}" = "true" ]; then
     php artisan db:seed --force
